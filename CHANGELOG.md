@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.8.2
+
+Patch after 1.8.1: Go module refresh. Docker Hub: `kyaxris/noctaxris-gcp` (`1.8.2`, `1.8`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).
+
+- Dependencies: `cel-go` v0.33.4, Google Cloud client libs (bigtable v1.58.2, datastore v1.28.1, firestore v1.29.2, iam v1.15.1, longrunning v1.5.0, pubsub v2.9.0, secretmanager v1.24.0), `go-jose/v4` v4.1.9, `golang.org/x/crypto` v0.59.0, `golang.org/x/net` v0.63.0, `moby/moby` client v0.6.3 / api v1.57.0, `modernc.org/sqlite` v1.64.0, and related indirects.
+
 ## 1.8.1
 
 Patch after 1.8.0: Go 1.27.4 for stdlib net/http govulncheck clear. Docker Hub: `kyaxris/noctaxris-gcp` (`1.8.1`, `1.8`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).
