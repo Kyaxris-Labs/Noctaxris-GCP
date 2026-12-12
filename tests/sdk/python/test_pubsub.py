@@ -97,14 +97,8 @@ def test_pubsub_oidc_push_smoke() -> None:
         if not isinstance(deliveries, list) or len(deliveries) == 0:
             pytest.skip("catcher dump empty; soft-skip Authorization assert")
         found = False
-        for raw in reversed(deliveries):
-            if not isinstance(raw, str):
-                continue
-            try:
-                entry = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            authz = entry.get("authorization")
+        for item in reversed(deliveries):
+            authz = catcher_delivery_authorization(item)
             if isinstance(authz, str) and authz.startswith("Bearer "):
                 found = True
                 break
@@ -112,3 +106,30 @@ def test_pubsub_oidc_push_smoke() -> None:
     finally:
         do_json("DELETE", sub_path, token)
         do_json("DELETE", topic_path, token)
+
+
+def catcher_delivery_authorization(item):
+    """Authorization from a catcher row object, or from JSON embedded in body."""
+    if isinstance(item, str):
+        return _authorization_in_catcher_json(item)
+    if isinstance(item, dict):
+        authz = item.get("authorization")
+        if isinstance(authz, str) and authz:
+            return authz
+        body = item.get("body")
+        if isinstance(body, str):
+            return _authorization_in_catcher_json(body)
+    return None
+
+
+def _authorization_in_catcher_json(raw: str):
+    try:
+        entry = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(entry, dict):
+        return None
+    authz = entry.get("authorization")
+    if isinstance(authz, str):
+        return authz
+    return None

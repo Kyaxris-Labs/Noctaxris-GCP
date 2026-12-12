@@ -395,12 +395,12 @@ func (s *Service) requirePubsubTargetPublish(w http.ResponseWriter, p authn.Prin
 	if err := json.Unmarshal([]byte(pubsubTargetJSON), &pt); err != nil || strings.TrimSpace(pt.TopicName) == "" {
 		return true
 	}
-	topicProject := topicProjectFromName(pt.TopicName)
-	if topicProject == "" {
+	resource := pubsubPublishResource(pt.TopicName)
+	if resource == "" {
 		gcperrors.InvalidArgument(w, "invalid pubsubTarget.topicName")
 		return false
 	}
-	ok, err := s.Authz.Evaluate(p.Email, p.IsRoot, "pubsub.topics.publish", "projects/"+topicProject)
+	ok, err := s.Authz.Evaluate(p.Email, p.IsRoot, "pubsub.topics.publish", resource)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return false
@@ -416,6 +416,22 @@ func topicProjectFromName(topic string) string {
 	parts := strings.Split(strings.TrimSpace(topic), "/")
 	if len(parts) >= 2 && parts[0] == "projects" {
 		return parts[1]
+	}
+	return ""
+}
+
+// pubsubPublishResource is the IAM resource for pubsub.topics.publish.
+// projects/{project}/topics/{topic} is evaluated as itself. Evaluator unions the
+// project parent, so a project binding still allows the topic. Other names that
+// still carry a project fall back to that project.
+func pubsubPublishResource(topicName string) string {
+	topicName = strings.TrimSpace(topicName)
+	parts := strings.Split(topicName, "/")
+	if len(parts) == 4 && parts[0] == "projects" && parts[2] == "topics" && parts[1] != "" && parts[3] != "" {
+		return topicName
+	}
+	if project := topicProjectFromName(topicName); project != "" {
+		return "projects/" + project
 	}
 	return ""
 }
@@ -569,20 +585,18 @@ func (s *Service) fire(job store.SchedulerJob) {
 					body = []byte(ht.Body)
 				}
 			}
-			// Lab catcher: record without outbound HTTP (same-process theatre).
+			authHeader := s.httpDispatchAuthHeader(job, ht.URI)
+			// Lab catcher: record without outbound HTTP. The minted Authorization is stored on the delivery.
 			if u, perr := url.Parse(ht.URI); perr == nil && httpegress.IsLabCatcher(u, strings.ToLower(u.Scheme)) {
-				store.RecordHTTPCatcher(string(body))
+				store.RecordHTTPCatcherDelivery(string(body), authHeader)
 			} else {
 				req, err := http.NewRequest(method, ht.URI, bytes.NewReader(body))
 				if err == nil {
 					for k, v := range ht.Headers {
 						req.Header.Set(k, v)
 					}
-					if email := store.HTTPAuthServiceAccountEmail(job.HTTPTargetJSON); email != "" {
-						_ = s.Store.EnsureServiceAccount(job.ProjectID, email, "scheduler dispatch SA")
-						if tok := mintHTTPDispatchAuth(s.Store, job.HTTPTargetJSON, email, ht.URI); tok != "" {
-							req.Header.Set("Authorization", "Bearer "+tok)
-						}
+					if authHeader != "" {
+						req.Header.Set("Authorization", authHeader)
 					}
 					resp, err := s.client.Do(req)
 					if err == nil {
@@ -609,6 +623,21 @@ func (s *Service) fire(job store.SchedulerJob) {
 			_, _ = s.Store.Publish(pt.TopicName, data, nil)
 		}
 	}
+}
+
+// httpDispatchAuthHeader mints Authorization for oidcToken (RS256 lab OIDC) or oauthToken (lab Bearer).
+// Empty when the job names no service account, so callers do not invent a header.
+func (s *Service) httpDispatchAuthHeader(job store.SchedulerJob, targetURL string) string {
+	email := store.HTTPAuthServiceAccountEmail(job.HTTPTargetJSON)
+	if email == "" {
+		return ""
+	}
+	_ = s.Store.EnsureServiceAccount(job.ProjectID, email, "scheduler dispatch SA")
+	tok := mintHTTPDispatchAuth(s.Store, job.HTTPTargetJSON, email, targetURL)
+	if tok == "" {
+		return ""
+	}
+	return "Bearer " + tok
 }
 
 // mintHTTPDispatchAuth mints oidcToken (RS256 lab OIDC with audience) or oauthToken (lab Bearer).

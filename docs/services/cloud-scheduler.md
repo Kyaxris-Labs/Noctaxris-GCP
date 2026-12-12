@@ -24,23 +24,21 @@ Job body fields used: `schedule`, `timeZone`, `httpTarget` (`uri`, `httpMethod`,
 
 `httpTarget.oidcToken` and `oauthToken` (including `serviceAccountEmail` and `audience`) are persisted and returned on get. `oidcToken.audience` is also echoed as `oidcTokenAudience` for convenience. `scheduleTime` is the computed next run (best-effort).
 
-Create, patch, and `:run` that name `oidcToken` / `oauthToken` `serviceAccountEmail` require `iam.serviceAccounts.actAs` on that account (or the parent project). On `:run` / ticker fire to non-catcher URLs, a registered Bearer is minted via the same `access_tokens` table as IAM `generateAccessToken` and set as `Authorization: Bearer …` (not Google-signed OIDC).
+Create, patch, and `:run` that name `oidcToken` / `oauthToken` `serviceAccountEmail` require `iam.serviceAccounts.actAs` on that account (or the parent project). On `:run` and ticker fire, `oidcToken` mints an RS256 lab OIDC token. Its `aud` is `oidcToken.audience` when set, otherwise the target URL. That token is not an OAuth access token from `generateAccessToken`. `oauthToken` mints a lab access token from the same `access_tokens` table as IAM `generateAccessToken`. Non-catcher HTTP requests set `Authorization: Bearer …` from that mint. When the target is the lab catcher, the catcher delivery includes the same `Authorization` value when the job names `oidcToken` or `oauthToken`. A job that names neither records the body and does not add an Authorization header.
 
-`pubsubTarget` create, patch, and `:run` require `pubsub.topics.publish` on the topic project. Pub/Sub publish uses the existing store when the topic exists; missing topics fail silently on fire.
+`pubsubTarget` create, patch, and `:run` require `pubsub.topics.publish` on the topic resource `projects/{project}/topics/{topic}` when `topicName` is that shape. A project-level binding still allows the topic. Pub/Sub publish uses the existing store when the topic exists; missing topics fail silently on fire.
 
 ## Authz
 
-Checked on `projects/{project}`:
-
-- `cloudscheduler.jobs.create|get|list|update|delete|run`
+- `cloudscheduler.jobs.create|get|list|update|delete|run` on `projects/{project}`
 - `iam.serviceAccounts.actAs` when `httpTarget` names a service account for OIDC/OAuth
-- `pubsub.topics.publish` on the topic project when `pubsubTarget` is set
+- `pubsub.topics.publish` on `projects/{project}/topics/{topic}` when `pubsubTarget.topicName` is that name. A binding on the topic project still allows the topic.
 
 ## Emulator limits
 
 - HTTP `httpTarget.uri` must pass the HTTP egress gate (catcher on loopback `:4588` by default)
-- Lab catcher URIs (`http://127.0.0.1:4588/_noctaxris-gcp/http-catcher…`) are recorded in-process on `:run` / ticker (no outbound HTTP); dump with `GET /_noctaxris-gcp/http-catcher`
-- Bearer mint for `oidcToken`/`oauthToken` is a registered hash (not Google-signed OIDC) and requires actAs; grant `roles/run.invoker` / project invoke when targeting Cloud Run `:invoke`
+- Lab catcher URIs (`http://127.0.0.1:4588/_noctaxris-gcp/http-catcher…`) are recorded in-process on `:run` / ticker (no outbound HTTP). `GET /_noctaxris-gcp/http-catcher` returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is included when the job names `oidcToken` or `oauthToken`, and omitted when absent.
+- `oidcToken` dispatch is an RS256 lab OIDC token, not an access token from `generateAccessToken`. `oauthToken` dispatch is a registered lab access token. Both require actAs. Grant `roles/run.invoker` / project invoke when targeting Cloud Run `:invoke`
 - Cron ticker runs in-process for `* * * * *` and `*/N * * * *` only; other schedules rely on `:run` or stored `scheduleTime`
 - Pub/Sub publish on fire is best-effort; missing topics fail silently
 - App Engine HTTP targets are not implemented

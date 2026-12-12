@@ -54,12 +54,7 @@ JSON for tests.
 
 ### Authz
 
-Permissions such as `pubsub.topics.*`, `pubsub.subscriptions.*`, and
-`pubsub.snapshots.*` (including `pubsub.subscriptions.consume` for Pull /
-Acknowledge / ModifyAckDeadline / StreamingPull / Seek) are evaluated on
-`projects/{projectId}`. CreateSubscription also requires
-`pubsub.topics.attachSubscription` on the topic's project. OIDC push config
-requires `iam.serviceAccounts.actAs` as above.
+`pubsub.topics.publish` is checked on the topic resource `projects/{projectId}/topics/{topicId}`, and `pubsub.subscriptions.consume` (Pull, Acknowledge, ModifyAckDeadline, StreamingPull, Seek) is checked on the subscription resource `projects/{projectId}/subscriptions/{subscriptionId}`. Project bindings still apply to every topic or subscription in that project; list, get, create, delete, update, snapshots, and `pubsub.topics.attachSubscription` stay on `projects/{projectId}`. CreateSubscription also requires `pubsub.topics.attachSubscription` on the topic's project. OIDC push config requires `iam.serviceAccounts.actAs` as above.
 
 When `NOCTAXRIS_GCP_VPCSC_ENFORCE` is on, publish (gRPC and REST) also checks VPC
 Service Controls for `pubsub.googleapis.com`. The caller project is the SA email

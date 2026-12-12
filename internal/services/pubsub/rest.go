@@ -246,7 +246,7 @@ func (h *restHandler) topicPost(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) publish(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	topicID, _ := splitColon(r.PathValue("topic"))
-	if !h.require(w, r, "pubsub.topics.publish", projectResource(project)) {
+	if !h.require(w, r, "pubsub.topics.publish", topicName(project, topicID)) {
 		return
 	}
 	if !h.checkVPCSCPublish(w, r, project) {
@@ -491,7 +491,7 @@ func (h *restHandler) subscriptionPost(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) pull(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.consume", projectResource(project)) {
+	if !h.require(w, r, "pubsub.subscriptions.consume", subName(project, subID)) {
 		return
 	}
 	var body struct {
@@ -529,7 +529,7 @@ func (h *restHandler) pull(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) acknowledge(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.consume", projectResource(project)) {
+	if !h.require(w, r, "pubsub.subscriptions.consume", subName(project, subID)) {
 		return
 	}
 	var body struct {
@@ -550,7 +550,7 @@ func (h *restHandler) acknowledge(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) modifyAckDeadline(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.consume", projectResource(project)) {
+	if !h.require(w, r, "pubsub.subscriptions.consume", subName(project, subID)) {
 		return
 	}
 	var body struct {
@@ -606,7 +606,7 @@ func (h *restHandler) modifyPushConfig(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) seek(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.consume", projectResource(project)) {
+	if !h.require(w, r, "pubsub.subscriptions.consume", subName(project, subID)) {
 		return
 	}
 	var body struct {

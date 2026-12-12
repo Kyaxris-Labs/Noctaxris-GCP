@@ -274,7 +274,7 @@ func (s *Service) Publish(ctx context.Context, req *pubsubpb.PublishRequest) (*p
 	if projectID == "" {
 		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid topic name")
 	}
-	if err := s.require(ctx, "pubsub.topics.publish", projectResource(projectID)); err != nil {
+	if err := s.require(ctx, "pubsub.topics.publish", req.GetTopic()); err != nil {
 		return nil, err
 	}
 	if err := s.checkVPCSCPublish(ctx, projectID); err != nil {
@@ -626,7 +626,7 @@ func (s *Service) Pull(ctx context.Context, req *pubsubpb.PullRequest) (*pubsubp
 	if projectID == "" {
 		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
 	}
-	if err := s.require(ctx, "pubsub.subscriptions.consume", projectResource(projectID)); err != nil {
+	if err := s.require(ctx, "pubsub.subscriptions.consume", req.GetSubscription()); err != nil {
 		return nil, err
 	}
 	msgs, err := s.Store.Pull(req.GetSubscription(), int(req.GetMaxMessages()))
@@ -644,7 +644,7 @@ func (s *Service) Acknowledge(ctx context.Context, req *pubsubpb.AcknowledgeRequ
 	if projectID == "" {
 		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
 	}
-	if err := s.require(ctx, "pubsub.subscriptions.consume", projectResource(projectID)); err != nil {
+	if err := s.require(ctx, "pubsub.subscriptions.consume", req.GetSubscription()); err != nil {
 		return nil, err
 	}
 	if err := s.Store.Acknowledge(req.GetSubscription(), req.GetAckIds()); err != nil {
@@ -658,7 +658,7 @@ func (s *Service) ModifyAckDeadline(ctx context.Context, req *pubsubpb.ModifyAck
 	if projectID == "" {
 		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
 	}
-	if err := s.require(ctx, "pubsub.subscriptions.consume", projectResource(projectID)); err != nil {
+	if err := s.require(ctx, "pubsub.subscriptions.consume", req.GetSubscription()); err != nil {
 		return nil, err
 	}
 	if err := s.Store.ModifyAckDeadline(req.GetSubscription(), req.GetAckIds(), int(req.GetAckDeadlineSeconds())); err != nil {
@@ -679,7 +679,7 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 	if projectID == "" {
 		return gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
 	}
-	if err := s.require(stream.Context(), "pubsub.subscriptions.consume", projectResource(projectID)); err != nil {
+	if err := s.require(stream.Context(), "pubsub.subscriptions.consume", subName); err != nil {
 		return err
 	}
 	max := int(req.GetMaxOutstandingMessages())
@@ -758,7 +758,7 @@ func (s *Service) Seek(ctx context.Context, req *pubsubpb.SeekRequest) (*pubsubp
 	if projectID == "" {
 		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
 	}
-	if err := s.require(ctx, "pubsub.subscriptions.consume", projectResource(projectID)); err != nil {
+	if err := s.require(ctx, "pubsub.subscriptions.consume", req.GetSubscription()); err != nil {
 		return nil, err
 	}
 	if req.GetSnapshot() != "" {

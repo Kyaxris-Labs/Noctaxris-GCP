@@ -82,7 +82,7 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
 - Public paths (Bearer skipped):
   - Ops probes: `/_noctaxris-gcp/health`, `/_noctaxris-gcp/ready`, `/_noctaxris-gcp/version` by default. With `NOCTAXRIS_GCP_STRIP_PRODUCT=1`, only `/_lab/health`, `/_lab/ready`, `/_lab/version` are public and registered; the product trio is absent (404)
   - Lab HTTP catcher `POST`/`GET` `/_noctaxris-gcp/http-catcher` (and `POST` under
-    `/_noctaxris-gcp/http-catcher/…`); dump returns `{"deliveries":[…]}`
+    `/_noctaxris-gcp/http-catcher/…`); dump returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is omitted when the sender did not mint one
   - STS `POST /v1/token` (WIF subject_token exchange)
   - SA OAuth JWT bearer grant `POST /token` and `POST /oauth2/token`
   - OIDC lab discovery/JWKS `GET /_noctaxris-gcp/oidc-lab/.well-known/...` (no mint route)
@@ -104,7 +104,9 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
     `.../token` mints a lab Bearer for `runtime@{project}.iam.gserviceaccount.com`
     only when the TCP peer is link-local; Host alone is not enough
 - Lab HTTP catcher deliveries are recorded in-process (Pub/Sub push, Eventarc,
-  Scheduler, Cloud Tasks short-circuit, or public POST accept).
+  Scheduler, Cloud Tasks short-circuit, or public POST accept). Scheduler stores
+  the minted `Authorization` value on that delivery when the job names `oidcToken`
+  or `oauthToken`.
   See [services/iam.md](services/iam.md) for TokenCreator and STS (theatre default; opt-in OIDC verify).
 
 ## Lab edge dataplane risk

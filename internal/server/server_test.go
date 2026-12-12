@@ -123,7 +123,14 @@ func TestHTTPCatcherDumpAfterPost(t *testing.T) {
 		t.Fatalf("decode dump: %v body=%s", err, rec.Body.String())
 	}
 	deliveries, _ := dump["deliveries"].([]any)
-	if len(deliveries) != 1 || deliveries[0] != `{"ping":"catcher"}` {
+	if len(deliveries) != 1 {
 		t.Fatalf("deliveries = %#v", dump["deliveries"])
+	}
+	item, _ := deliveries[0].(map[string]any)
+	if item["body"] != `{"ping":"catcher"}` {
+		t.Fatalf("deliveries = %#v", dump["deliveries"])
+	}
+	if _, ok := item["authorization"]; ok {
+		t.Fatalf("authorization = %#v", item["authorization"])
 	}
 }

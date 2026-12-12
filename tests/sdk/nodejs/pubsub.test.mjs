@@ -117,19 +117,36 @@ test("pubsub oidc push smoke", async (t) => {
     }
     let found = false;
     for (let i = deliveries.length - 1; i >= 0; i--) {
-      const raw = deliveries[i];
-      if (typeof raw !== "string") continue;
-      try {
-        const entry = JSON.parse(raw);
-        const authz = entry.authorization;
-        if (typeof authz === "string" && authz.startsWith("Bearer ")) {
-          found = true;
-          break;
-        }
-      } catch {
-        /* ignore malformed delivery rows */
+      const authz = catcherDeliveryAuthorization(deliveries[i]);
+      if (typeof authz === "string" && authz.startsWith("Bearer ")) {
+        found = true;
+        break;
       }
     }
     assert.ok(found, `expected Bearer authorization in catcher dump body=${dumpRes.body}`);
   });
 });
+
+function catcherDeliveryAuthorization(item) {
+  if (typeof item === "string") {
+    return authorizationInCatcherJSON(item);
+  }
+  if (item && typeof item === "object") {
+    if (typeof item.authorization === "string" && item.authorization !== "") {
+      return item.authorization;
+    }
+    if (typeof item.body === "string") {
+      return authorizationInCatcherJSON(item.body);
+    }
+  }
+  return undefined;
+}
+
+function authorizationInCatcherJSON(raw) {
+  try {
+    const entry = JSON.parse(raw);
+    return typeof entry.authorization === "string" ? entry.authorization : undefined;
+  } catch {
+    return undefined;
+  }
+}

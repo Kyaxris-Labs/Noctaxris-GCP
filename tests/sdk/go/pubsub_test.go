@@ -104,13 +104,7 @@ func TestPubSubOIDCPushSmoke(t *testing.T) {
 		}
 		found := false
 		for i := len(deliveries) - 1; i >= 0; i-- {
-			raw, _ := deliveries[i].(string)
-			var payload map[string]any
-			if err := json.Unmarshal([]byte(raw), &payload); err != nil {
-				continue
-			}
-			authz, _ := payload["authorization"].(string)
-			if strings.HasPrefix(authz, "Bearer ") {
+			if authz, ok := catcherDeliveryAuthorization(deliveries[i]); ok && strings.HasPrefix(authz, "Bearer ") {
 				found = true
 				break
 			}
@@ -119,4 +113,34 @@ func TestPubSubOIDCPushSmoke(t *testing.T) {
 			t.Fatalf("expected Bearer authorization in catcher dump body=%s", dump)
 		}
 	})
+}
+
+// catcherDeliveryAuthorization reads Authorization from a public catcher row.
+// Rows are objects with body and optional authorization. Older rows and push
+// payloads may still carry the header inside a JSON body string.
+func catcherDeliveryAuthorization(item any) (string, bool) {
+	switch v := item.(type) {
+	case string:
+		return authorizationInCatcherJSON(v)
+	case map[string]any:
+		if authz, _ := v["authorization"].(string); authz != "" {
+			return authz, true
+		}
+		raw, _ := v["body"].(string)
+		return authorizationInCatcherJSON(raw)
+	default:
+		return "", false
+	}
+}
+
+func authorizationInCatcherJSON(raw string) (string, bool) {
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return "", false
+	}
+	authz, _ := payload["authorization"].(string)
+	if authz == "" {
+		return "", false
+	}
+	return authz, true
 }

@@ -77,6 +77,10 @@ func TestSchedulerJobCreateRunHappyPath(t *testing.T) {
 	if len(caught) != 1 || caught[0] != "sched-payload" {
 		t.Fatalf("catcher deliveries = %#v", caught)
 	}
+	full := store.ListHTTPCatcherDeliveries()
+	if len(full) != 1 || full[0].Body != "sched-payload" || full[0].Authorization != "" {
+		t.Fatalf("catcher records = %#v", full)
+	}
 }
 
 func TestSchedulerHTTPTargetSSRFFailClosed(t *testing.T) {

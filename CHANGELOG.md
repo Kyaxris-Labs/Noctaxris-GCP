@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Cloud Scheduler records the minted `Authorization` header on lab HTTP catcher deliveries. `GET /_noctaxris-gcp/http-catcher` returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is omitted when the job names no token. An `oidcToken` job stores an RS256 lab OIDC token. An `oauthToken` job stores a lab access token.
+- `pubsub.topics.publish` is checked on `projects/{project}/topics/{topic}`. `pubsub.subscriptions.consume` is checked on `projects/{project}/subscriptions/{subscription}`. Project-level bindings still apply. A Cloud Scheduler Pub/Sub target uses that topic resource.
+
 ## 1.8.2
 
 Patch after 1.8.1: Go module refresh. Docker Hub: `kyaxris/noctaxris-gcp` (`1.8.2`, `1.8`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).

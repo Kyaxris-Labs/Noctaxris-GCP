@@ -149,7 +149,7 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHTTPCatcherDump(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]any{"deliveries": store.ListHTTPCatcher()})
+	_ = json.NewEncoder(w).Encode(map[string]any{"deliveries": store.ListHTTPCatcherDeliveries()})
 }
 
 func (s *Server) handleHTTPCatcherAccept(w http.ResponseWriter, r *http.Request) {
