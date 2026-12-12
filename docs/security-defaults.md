@@ -104,9 +104,16 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
     `.../token` mints a lab Bearer for `runtime@{project}.iam.gserviceaccount.com`
     only when the TCP peer is link-local; Host alone is not enough
 - Lab HTTP catcher deliveries are recorded in-process (Pub/Sub push, Eventarc,
-  Scheduler, Cloud Tasks short-circuit, or public POST accept). Scheduler stores
-  the minted `Authorization` value on that delivery when the job names `oidcToken`
-  or `oauthToken`.
+  Scheduler, Cloud Tasks short-circuit, or public POST accept). The catcher GET
+  stays unauthenticated and can contain a minted bearer. Scheduler stores the
+  minted `Authorization` value on that delivery when the job names `oidcToken`
+  or `oauthToken`. Create, update, and run reject a job that sets both.
+  Resume requires `iam.serviceAccounts.actAs` before it enables a job that names
+  a service account.
+  A Scheduler Pub/Sub target must be `projects/{project}/topics/{topic}`.
+  Pub/Sub publish and consume use that same four-segment shape. Any other name
+  is rejected before IAM. A project binding still allows a well-formed topic
+  or subscription.
   See [services/iam.md](services/iam.md) for TokenCreator and STS (theatre default; opt-in OIDC verify).
 
 ## Lab edge dataplane risk

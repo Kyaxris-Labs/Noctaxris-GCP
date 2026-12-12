@@ -134,6 +134,28 @@ func projectResource(projectID string) string {
 	return "projects/" + projectID
 }
 
+// exactPubSubResource accepts only projects/{project}/{collection}/{id}.
+// A shorter name is rejected before IAM so a project binding cannot authorize it.
+func exactPubSubResource(name, collection string) (projectID string, ok bool) {
+	parts := strings.Split(name, "/")
+	if len(parts) != 4 || parts[0] != "projects" || parts[1] == "" || parts[2] != collection || parts[3] == "" {
+		return "", false
+	}
+	return parts[1], true
+}
+
+// requireExact checks permission on name only when it is projects/{project}/{collection}/{id}.
+func (s *Service) requireExact(ctx context.Context, permission, name, collection, invalidMsg string) (string, error) {
+	projectID, ok := exactPubSubResource(name, collection)
+	if !ok {
+		return "", gcperrors.GRPC(gcperrors.StatusInvalidArgument, invalidMsg)
+	}
+	if err := s.require(ctx, permission, name); err != nil {
+		return "", err
+	}
+	return projectID, nil
+}
+
 func (s *Service) httpClient() *http.Client {
 	if s.HTTPClient != nil {
 		return s.HTTPClient
@@ -270,11 +292,8 @@ func (s *Service) UpdateTopic(ctx context.Context, req *pubsubpb.UpdateTopicRequ
 }
 
 func (s *Service) Publish(ctx context.Context, req *pubsubpb.PublishRequest) (*pubsubpb.PublishResponse, error) {
-	projectID := projectFromResource(req.GetTopic())
-	if projectID == "" {
-		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid topic name")
-	}
-	if err := s.require(ctx, "pubsub.topics.publish", req.GetTopic()); err != nil {
+	projectID, err := s.requireExact(ctx, "pubsub.topics.publish", req.GetTopic(), "topics", "invalid topic name")
+	if err != nil {
 		return nil, err
 	}
 	if err := s.checkVPCSCPublish(ctx, projectID); err != nil {
@@ -622,11 +641,7 @@ func (s *Service) ModifyPushConfig(ctx context.Context, req *pubsubpb.ModifyPush
 }
 
 func (s *Service) Pull(ctx context.Context, req *pubsubpb.PullRequest) (*pubsubpb.PullResponse, error) {
-	projectID := projectFromResource(req.GetSubscription())
-	if projectID == "" {
-		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
-	}
-	if err := s.require(ctx, "pubsub.subscriptions.consume", req.GetSubscription()); err != nil {
+	if _, err := s.requireExact(ctx, "pubsub.subscriptions.consume", req.GetSubscription(), "subscriptions", "invalid subscription name"); err != nil {
 		return nil, err
 	}
 	msgs, err := s.Store.Pull(req.GetSubscription(), int(req.GetMaxMessages()))
@@ -640,11 +655,7 @@ func (s *Service) Pull(ctx context.Context, req *pubsubpb.PullRequest) (*pubsubp
 }
 
 func (s *Service) Acknowledge(ctx context.Context, req *pubsubpb.AcknowledgeRequest) (*emptypb.Empty, error) {
-	projectID := projectFromResource(req.GetSubscription())
-	if projectID == "" {
-		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
-	}
-	if err := s.require(ctx, "pubsub.subscriptions.consume", req.GetSubscription()); err != nil {
+	if _, err := s.requireExact(ctx, "pubsub.subscriptions.consume", req.GetSubscription(), "subscriptions", "invalid subscription name"); err != nil {
 		return nil, err
 	}
 	if err := s.Store.Acknowledge(req.GetSubscription(), req.GetAckIds()); err != nil {
@@ -654,11 +665,7 @@ func (s *Service) Acknowledge(ctx context.Context, req *pubsubpb.AcknowledgeRequ
 }
 
 func (s *Service) ModifyAckDeadline(ctx context.Context, req *pubsubpb.ModifyAckDeadlineRequest) (*emptypb.Empty, error) {
-	projectID := projectFromResource(req.GetSubscription())
-	if projectID == "" {
-		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
-	}
-	if err := s.require(ctx, "pubsub.subscriptions.consume", req.GetSubscription()); err != nil {
+	if _, err := s.requireExact(ctx, "pubsub.subscriptions.consume", req.GetSubscription(), "subscriptions", "invalid subscription name"); err != nil {
 		return nil, err
 	}
 	if err := s.Store.ModifyAckDeadline(req.GetSubscription(), req.GetAckIds(), int(req.GetAckDeadlineSeconds())); err != nil {
@@ -675,11 +682,7 @@ func (s *Service) StreamingPull(stream pubsubpb.Subscriber_StreamingPullServer) 
 		return err
 	}
 	subName := req.GetSubscription()
-	projectID := projectFromResource(subName)
-	if projectID == "" {
-		return gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
-	}
-	if err := s.require(stream.Context(), "pubsub.subscriptions.consume", subName); err != nil {
+	if _, err := s.requireExact(stream.Context(), "pubsub.subscriptions.consume", subName, "subscriptions", "invalid subscription name"); err != nil {
 		return err
 	}
 	max := int(req.GetMaxOutstandingMessages())
@@ -754,11 +757,7 @@ func (s *Service) applyStreamingClientRequest(subName string, req *pubsubpb.Stre
 }
 
 func (s *Service) Seek(ctx context.Context, req *pubsubpb.SeekRequest) (*pubsubpb.SeekResponse, error) {
-	projectID := projectFromResource(req.GetSubscription())
-	if projectID == "" {
-		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
-	}
-	if err := s.require(ctx, "pubsub.subscriptions.consume", req.GetSubscription()); err != nil {
+	if _, err := s.requireExact(ctx, "pubsub.subscriptions.consume", req.GetSubscription(), "subscriptions", "invalid subscription name"); err != nil {
 		return nil, err
 	}
 	if req.GetSnapshot() != "" {

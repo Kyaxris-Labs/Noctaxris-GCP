@@ -2,6 +2,9 @@ package pubsub_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,8 +16,11 @@ import (
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authz"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/pubsub"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const resourceIAMProject = "p"
@@ -183,8 +189,10 @@ func TestPublishAndConsumeResourceIAM(t *testing.T) {
 
 		wantHTTP(t, pullREST(mux, "s1"), http.StatusOK, "REST consume s1")
 		wantHTTP(t, pullREST(mux, "s2"), http.StatusOK, "REST consume s2")
+		wantHTTP(t, pullREST(mux, "missing"), http.StatusNotFound, "REST consume missing subscription")
 		wantGRPCCode(t, pullGRPC(svc, "s1"), codes.OK, "gRPC consume s1")
 		wantGRPCCode(t, pullGRPC(svc, "s2"), codes.OK, "gRPC consume s2")
+		wantGRPCCode(t, pullGRPC(svc, "missing"), codes.NotFound, "gRPC consume missing subscription")
 	})
 
 	t.Run("no binding", func(t *testing.T) {
@@ -195,5 +203,145 @@ func TestPublishAndConsumeResourceIAM(t *testing.T) {
 		wantHTTP(t, publishREST(mux, "missing"), http.StatusForbidden, "REST publish missing topic")
 		wantGRPCCode(t, publishGRPC(svc, "a"), codes.PermissionDenied, "gRPC publish existing topic")
 		wantGRPCCode(t, publishGRPC(svc, "missing"), codes.PermissionDenied, "gRPC publish missing topic")
+		wantHTTP(t, pullREST(mux, "missing"), http.StatusForbidden, "REST consume missing subscription")
+		wantGRPCCode(t, pullGRPC(svc, "missing"), codes.PermissionDenied, "gRPC consume missing subscription")
+	})
+}
+
+func postREST(mux *http.ServeMux, path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+func wantRESTMessage(t *testing.T, rec *httptest.ResponseRecorder, statusCode int, message, what string) {
+	t.Helper()
+	if rec.Code != statusCode {
+		t.Fatalf("%s: status=%d body=%s want %d", what, rec.Code, rec.Body.String(), statusCode)
+	}
+	var body struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("%s: decode: %v body=%s", what, err, rec.Body.String())
+	}
+	if body.Error.Message != message {
+		t.Fatalf("%s: message=%q want %q", what, body.Error.Message, message)
+	}
+}
+
+func wantGRPCMessage(t *testing.T, err error, code codes.Code, message, what string) {
+	t.Helper()
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != code || st.Message() != message {
+		t.Fatalf("%s: code=%s msg=%q err=%v want %s %q", what, status.Code(err), status.Convert(err).Message(), err, code, message)
+	}
+}
+
+// oneShotPullStream feeds a single StreamingPullRequest.
+type oneShotPullStream struct {
+	grpc.ServerStream
+	req  *pubsubpb.StreamingPullRequest
+	used bool
+}
+
+func (s *oneShotPullStream) Recv() (*pubsubpb.StreamingPullRequest, error) {
+	if s.used {
+		return nil, io.EOF
+	}
+	s.used = true
+	return s.req, nil
+}
+
+func (s *oneShotPullStream) Send(*pubsubpb.StreamingPullResponse) error { return nil }
+
+func (s *oneShotPullStream) SetHeader(metadata.MD) error { return nil }
+
+func (s *oneShotPullStream) SendHeader(metadata.MD) error { return nil }
+
+func (s *oneShotPullStream) SetTrailer(metadata.MD) {}
+
+func (s *oneShotPullStream) Context() context.Context { return context.Background() }
+
+func (s *oneShotPullStream) SendMsg(any) error { return nil }
+
+func (s *oneShotPullStream) RecvMsg(any) error { return io.EOF }
+
+func TestMalformedPublishAndConsumeResourceNames(t *testing.T) {
+	const (
+		publisher  = "publisher@example.com"
+		subscriber = "subscriber@example.com"
+	)
+	project := "projects/" + resourceIAMProject
+	topics := []string{
+		"",
+		project,
+		project + "/",
+		project + "/topics",
+		project + "/topics/",
+		project + "/topics/a/extra",
+		project + "/subscriptions/s1",
+		"projects//topics/a",
+	}
+	subs := []string{
+		"",
+		project,
+		project + "/",
+		project + "/subscriptions",
+		project + "/subscriptions/",
+		project + "/subscriptions/s1/extra",
+		project + "/topics/a",
+		"projects//subscriptions/s1",
+	}
+
+	t.Run("topic", func(t *testing.T) {
+		st, mux, svc := openResourceIAM(t, publisher)
+		bindRole(t, st, project, "roles/pubsub.publisher", publisher)
+		base := "/v1/projects/" + resourceIAMProject
+		wantRESTMessage(t,
+			postREST(mux, base+"/topics/:publish", `{"messages":[{"data":"YQ=="}]}`),
+			http.StatusBadRequest, "invalid topic name", "REST publish empty topic id")
+		for _, name := range topics {
+			_, err := svc.Publish(context.Background(), &pubsubpb.PublishRequest{
+				Topic:    name,
+				Messages: []*pubsubpb.PubsubMessage{{Data: []byte("a")}},
+			})
+			wantGRPCMessage(t, err, codes.InvalidArgument, "invalid topic name", "gRPC publish "+fmt.Sprintf("%q", name))
+		}
+	})
+
+	t.Run("subscription", func(t *testing.T) {
+		st, mux, svc := openResourceIAM(t, subscriber)
+		bindRole(t, st, project, "roles/pubsub.subscriber", subscriber)
+		base := "/v1/projects/" + resourceIAMProject + "/subscriptions/:"
+		wantRESTMessage(t, postREST(mux, base+"pull", `{"maxMessages":1}`), http.StatusBadRequest, "invalid subscription name", "REST pull")
+		wantRESTMessage(t, postREST(mux, base+"acknowledge", `{"ackIds":["x"]}`), http.StatusBadRequest, "invalid subscription name", "REST acknowledge")
+		wantRESTMessage(t, postREST(mux, base+"modifyAckDeadline", `{"ackIds":["x"],"ackDeadlineSeconds":10}`), http.StatusBadRequest, "invalid subscription name", "REST modifyAckDeadline")
+		wantRESTMessage(t, postREST(mux, base+"seek", `{"time":"2020-01-01T00:00:00Z"}`), http.StatusBadRequest, "invalid subscription name", "REST seek")
+
+		ctx := context.Background()
+		when := timestamppb.Now()
+		for _, name := range subs {
+			label := fmt.Sprintf("%q", name)
+			_, err := svc.Pull(ctx, &pubsubpb.PullRequest{Subscription: name, MaxMessages: 1})
+			wantGRPCMessage(t, err, codes.InvalidArgument, "invalid subscription name", "Pull "+label)
+			_, err = svc.Acknowledge(ctx, &pubsubpb.AcknowledgeRequest{Subscription: name, AckIds: []string{"x"}})
+			wantGRPCMessage(t, err, codes.InvalidArgument, "invalid subscription name", "Acknowledge "+label)
+			_, err = svc.ModifyAckDeadline(ctx, &pubsubpb.ModifyAckDeadlineRequest{
+				Subscription: name, AckIds: []string{"x"}, AckDeadlineSeconds: 10,
+			})
+			wantGRPCMessage(t, err, codes.InvalidArgument, "invalid subscription name", "ModifyAckDeadline "+label)
+			_, err = svc.Seek(ctx, &pubsubpb.SeekRequest{
+				Subscription: name,
+				Target:       &pubsubpb.SeekRequest_Time{Time: when},
+			})
+			wantGRPCMessage(t, err, codes.InvalidArgument, "invalid subscription name", "Seek "+label)
+			err = svc.StreamingPull(&oneShotPullStream{req: &pubsubpb.StreamingPullRequest{Subscription: name}})
+			wantGRPCMessage(t, err, codes.InvalidArgument, "invalid subscription name", "StreamingPull "+label)
+		}
 	})
 }

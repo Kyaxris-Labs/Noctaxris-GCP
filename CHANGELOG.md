@@ -2,8 +2,12 @@
 
 ## Unreleased
 
-- Cloud Scheduler records the minted `Authorization` header on lab HTTP catcher deliveries. `GET /_noctaxris-gcp/http-catcher` returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is omitted when the job names no token. An `oidcToken` job stores an RS256 lab OIDC token. An `oauthToken` job stores a lab access token.
-- `pubsub.topics.publish` is checked on `projects/{project}/topics/{topic}`. `pubsub.subscriptions.consume` is checked on `projects/{project}/subscriptions/{subscription}`. Project-level bindings still apply. A Cloud Scheduler Pub/Sub target uses that topic resource.
+## 1.9.0
+
+Minor after 1.8.2: Scheduler HTTP catcher authorization and Pub/Sub publish and consume on the topic and subscription. Docker Hub: `kyaxris/noctaxris-gcp` (`1.9.0`, `1.9`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).
+
+- Cloud Scheduler records the minted `Authorization` header on lab HTTP catcher deliveries. `GET /_noctaxris-gcp/http-catcher` returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is omitted when the job names no token. An `oidcToken` job stores an RS256 lab OIDC token. An `oauthToken` job stores a lab access token. Create, update, and run reject a job that sets both token types, and a stored job that has both does not mint. Resume requires `iam.serviceAccounts.actAs` before it enables a job that names a service account.
+- `pubsub.topics.publish` is checked on `projects/{project}/topics/{topic}`. `pubsub.subscriptions.consume` is checked on `projects/{project}/subscriptions/{subscription}`. REST and gRPC reject any other name before IAM, so a project binding cannot authorize it. A well-formed name still inherits project bindings, and permission is checked before existence. A Cloud Scheduler Pub/Sub target must use that same topic resource.
 
 ## 1.8.2
 

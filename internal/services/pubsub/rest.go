@@ -45,6 +45,14 @@ type restHandler struct {
 	principal HTTPPrincipal
 }
 
+func (h *restHandler) requireExact(w http.ResponseWriter, r *http.Request, permission, name, collection, invalidMsg string) bool {
+	if _, ok := exactPubSubResource(name, collection); !ok {
+		gcperrors.InvalidArgument(w, invalidMsg)
+		return false
+	}
+	return h.require(w, r, permission, name)
+}
+
 func (h *restHandler) require(w http.ResponseWriter, r *http.Request, permission, resource string) bool {
 	if h.principal == nil {
 		gcperrors.Unauthenticated(w, "")
@@ -246,13 +254,13 @@ func (h *restHandler) topicPost(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) publish(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	topicID, _ := splitColon(r.PathValue("topic"))
-	if !h.require(w, r, "pubsub.topics.publish", topicName(project, topicID)) {
+	name := topicName(project, topicID)
+	if !h.requireExact(w, r, "pubsub.topics.publish", name, "topics", "invalid topic name") {
 		return
 	}
 	if !h.checkVPCSCPublish(w, r, project) {
 		return
 	}
-	name := topicName(project, topicID)
 	if _, ok, err := h.svc.Store.GetTopic(name); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -491,14 +499,15 @@ func (h *restHandler) subscriptionPost(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) pull(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.consume", subName(project, subID)) {
+	name := subName(project, subID)
+	if !h.requireExact(w, r, "pubsub.subscriptions.consume", name, "subscriptions", "invalid subscription name") {
 		return
 	}
 	var body struct {
 		MaxMessages int `json:"maxMessages"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body)
-	msgs, err := h.svc.Store.Pull(subName(project, subID), body.MaxMessages)
+	msgs, err := h.svc.Store.Pull(name, body.MaxMessages)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			gcperrors.NotFound(w, "subscription not found")
@@ -529,7 +538,8 @@ func (h *restHandler) pull(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) acknowledge(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.consume", subName(project, subID)) {
+	name := subName(project, subID)
+	if !h.requireExact(w, r, "pubsub.subscriptions.consume", name, "subscriptions", "invalid subscription name") {
 		return
 	}
 	var body struct {
@@ -539,7 +549,7 @@ func (h *restHandler) acknowledge(w http.ResponseWriter, r *http.Request) {
 		gcperrors.InvalidArgument(w, "invalid acknowledge body")
 		return
 	}
-	if err := h.svc.Store.Acknowledge(subName(project, subID), body.AckIds); err != nil {
+	if err := h.svc.Store.Acknowledge(name, body.AckIds); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
@@ -550,7 +560,8 @@ func (h *restHandler) acknowledge(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) modifyAckDeadline(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.consume", subName(project, subID)) {
+	name := subName(project, subID)
+	if !h.requireExact(w, r, "pubsub.subscriptions.consume", name, "subscriptions", "invalid subscription name") {
 		return
 	}
 	var body struct {
@@ -561,7 +572,7 @@ func (h *restHandler) modifyAckDeadline(w http.ResponseWriter, r *http.Request) 
 		gcperrors.InvalidArgument(w, "invalid modifyAckDeadline body")
 		return
 	}
-	if err := h.svc.Store.ModifyAckDeadline(subName(project, subID), body.AckIds, body.AckDeadlineSeconds); err != nil {
+	if err := h.svc.Store.ModifyAckDeadline(name, body.AckIds, body.AckDeadlineSeconds); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
@@ -606,7 +617,8 @@ func (h *restHandler) modifyPushConfig(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) seek(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.consume", subName(project, subID)) {
+	name := subName(project, subID)
+	if !h.requireExact(w, r, "pubsub.subscriptions.consume", name, "subscriptions", "invalid subscription name") {
 		return
 	}
 	var body struct {
@@ -633,7 +645,7 @@ func (h *restHandler) seek(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := h.svc.Store.SeekToTime(subName(project, subID), t); err != nil {
+	if err := h.svc.Store.SeekToTime(name, t); err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			gcperrors.NotFound(w, "subscription not found")
 			return

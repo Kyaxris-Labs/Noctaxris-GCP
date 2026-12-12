@@ -139,6 +139,9 @@ func (s *Service) createJob(w http.ResponseWriter, r *http.Request, p authn.Prin
 		return
 	}
 	job := parseJobBody(project, location, jobID, body)
+	if !rejectBothHTTPAuthTokens(w, job.HTTPTargetJSON) {
+		return
+	}
 	if job.HTTPTargetJSON != "" {
 		var ht struct {
 			URI string `json:"uri"`
@@ -240,6 +243,9 @@ func (s *Service) patchJob(w http.ResponseWriter, r *http.Request, p authn.Princ
 		body = map[string]any{}
 	}
 	updated := parseJobBody(project, location, id, body)
+	if !rejectBothHTTPAuthTokens(w, updated.HTTPTargetJSON) {
+		return
+	}
 	if updated.Schedule == "" {
 		updated.Schedule = existing.Schedule
 	}
@@ -343,6 +349,16 @@ func (s *Service) setJobState(w http.ResponseWriter, _ *http.Request, p authn.Pr
 		gcperrors.NotFound(w, "Job not found")
 		return
 	}
+	if state == "ENABLED" {
+		if email := store.HTTPAuthServiceAccountEmail(job.HTTPTargetJSON); email != "" {
+			if !restlab.RequireServiceAccountActAs(w, s.Authz, s.Store, p, email) {
+				return
+			}
+		}
+		if !s.requirePubsubTargetPublish(w, p, job.PubsubTargetJSON) {
+			return
+		}
+	}
 	job.State = state
 	if _, err := s.Store.UpdateSchedulerJob(job); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -370,6 +386,9 @@ func (s *Service) runJob(w http.ResponseWriter, _ *http.Request, p authn.Princip
 	}
 	if !ok {
 		gcperrors.NotFound(w, "Job not found")
+		return
+	}
+	if !rejectBothHTTPAuthTokens(w, job.HTTPTargetJSON) {
 		return
 	}
 	if email := store.HTTPAuthServiceAccountEmail(job.HTTPTargetJSON); email != "" {
@@ -412,28 +431,46 @@ func (s *Service) requirePubsubTargetPublish(w http.ResponseWriter, p authn.Prin
 	return true
 }
 
-func topicProjectFromName(topic string) string {
-	parts := strings.Split(strings.TrimSpace(topic), "/")
-	if len(parts) >= 2 && parts[0] == "projects" {
-		return parts[1]
-	}
-	return ""
-}
-
 // pubsubPublishResource is the IAM resource for pubsub.topics.publish.
-// projects/{project}/topics/{topic} is evaluated as itself. Evaluator unions the
-// project parent, so a project binding still allows the topic. Other names that
-// still carry a project fall back to that project.
+// Only projects/{project}/topics/{topic} is valid. The evaluator still unions
+// the project parent, so a project binding allows that topic. Any other name
+// returns empty; the caller rejects it and must not authorize the project instead.
 func pubsubPublishResource(topicName string) string {
 	topicName = strings.TrimSpace(topicName)
 	parts := strings.Split(topicName, "/")
 	if len(parts) == 4 && parts[0] == "projects" && parts[2] == "topics" && parts[1] != "" && parts[3] != "" {
 		return topicName
 	}
-	if project := topicProjectFromName(topicName); project != "" {
-		return "projects/" + project
-	}
 	return ""
+}
+
+// rejectBothHTTPAuthTokens rejects a job that sets both httpTarget.oidcToken and
+// httpTarget.oauthToken. Create and update return HTTP 400 before store and before fire.
+func rejectBothHTTPAuthTokens(w http.ResponseWriter, httpJSON string) bool {
+	if !httpTargetSetsBothAuth(httpJSON) {
+		return true
+	}
+	gcperrors.InvalidArgument(w, "httpTarget.oidcToken and httpTarget.oauthToken are mutually exclusive")
+	return false
+}
+
+func httpTargetSetsBothAuth(httpJSON string) bool {
+	if strings.TrimSpace(httpJSON) == "" {
+		return false
+	}
+	var ht struct {
+		OidcToken  json.RawMessage `json:"oidcToken"`
+		OauthToken json.RawMessage `json:"oauthToken"`
+	}
+	if err := json.Unmarshal([]byte(httpJSON), &ht); err != nil {
+		return false
+	}
+	return authTokenFieldPresent(ht.OidcToken) && authTokenFieldPresent(ht.OauthToken)
+}
+
+func authTokenFieldPresent(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "null"
 }
 
 func parseJobBody(project, location, jobID string, body map[string]any) store.SchedulerJob {
@@ -562,7 +599,7 @@ func tickerInterval(schedule string) time.Duration {
 
 func (s *Service) fire(job store.SchedulerJob) {
 	_ = s.Store.MarkSchedulerJobAttempt(job.Name)
-	if job.HTTPTargetJSON != "" {
+	if job.HTTPTargetJSON != "" && !httpTargetSetsBothAuth(job.HTTPTargetJSON) {
 		var ht struct {
 			URI        string            `json:"uri"`
 			HttpMethod string            `json:"httpMethod"`
@@ -595,6 +632,7 @@ func (s *Service) fire(job store.SchedulerJob) {
 					for k, v := range ht.Headers {
 						req.Header.Set(k, v)
 					}
+					// After user headers so a caller-supplied Authorization cannot replace the minted token.
 					if authHeader != "" {
 						req.Header.Set("Authorization", authHeader)
 					}
@@ -611,7 +649,7 @@ func (s *Service) fire(job store.SchedulerJob) {
 			TopicName string `json:"topicName"`
 			Data      string `json:"data"`
 		}
-		if err := json.Unmarshal([]byte(job.PubsubTargetJSON), &pt); err == nil && pt.TopicName != "" {
+		if err := json.Unmarshal([]byte(job.PubsubTargetJSON), &pt); err == nil && pubsubPublishResource(pt.TopicName) != "" {
 			var data []byte
 			if pt.Data != "" {
 				if decoded, err := base64.StdEncoding.DecodeString(pt.Data); err == nil {

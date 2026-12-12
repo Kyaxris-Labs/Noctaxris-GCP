@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,5 +84,32 @@ func TestSchedulerCreateWithOIDCRequiresActAs(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("root create status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	store.ClearHTTPCatcher()
+	t.Cleanup(store.ClearHTTPCatcher)
+	req = httptest.NewRequest(http.MethodPost, base+"/root-ok:pause", bytes.NewReader([]byte("{}")))
+	req.Header.Set("Authorization", "Bearer test-root-token")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("root pause status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, base+"/root-ok:resume", bytes.NewReader([]byte("{}")))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("editor resume status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, base+"/root-ok", nil)
+	req.Header.Set("Authorization", "Bearer test-root-token")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "PAUSED") {
+		t.Fatalf("state after denied resume status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := store.ListHTTPCatcherDeliveries(); len(got) != 0 {
+		t.Fatalf("resume minted %#v", got)
 	}
 }

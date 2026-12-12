@@ -19,6 +19,12 @@ import (
 
 func mountScheduler(t *testing.T, principal func(*http.Request) (authn.Principal, bool)) *http.ServeMux {
 	t.Helper()
+	mux, _ := mountSchedulerClient(t, principal, nil)
+	return mux
+}
+
+func mountSchedulerClient(t *testing.T, principal func(*http.Request) (authn.Principal, bool), client *http.Client) (*http.ServeMux, *store.Store) {
+	t.Helper()
 	dir := t.TempDir()
 	key, err := store.LoadOrCreateMasterKey(filepath.Join(dir, "secrets", "master.key"))
 	if err != nil {
@@ -40,9 +46,9 @@ func mountScheduler(t *testing.T, principal func(*http.Request) (authn.Principal
 		}
 	}
 	mux := http.NewServeMux()
-	svc := &scheduler.Service{Store: st, Authz: &authz.Evaluator{Policies: st}}
+	svc := &scheduler.Service{Store: st, Authz: &authz.Evaluator{Policies: st}, HTTPClient: client}
 	svc.Mount(mux, principal)
-	return mux
+	return mux, st
 }
 
 func TestSchedulerJobCreateRunHappyPath(t *testing.T) {
