@@ -159,11 +159,12 @@ Checked on `projects/{project}` for control-plane actions:
 - `run.jobs.create|get|list|update|delete`
 
 `:invoke` and the `/run/` nested browser proxy both use Invoker
-(`run.routes.invoke`) via `EvaluateAny` / `AllowPrincipalOrAllUsers` on the
-**service resource** and the project. A non-root principal with only
-`roles/run.invoker` on the service IAM policy can invoke; anonymous `/run/`
-callers need an `allUsers` Invoker binding. Without a project or service
-Invoker binding, invoke and `/run/` are denied. Root skips IAM evaluation.
+(`run.routes.invoke`) on the **service resource** and the project. An
+authenticated caller is allowed when that caller holds the permission or
+when `allUsers` does. Anonymous `/run/` callers need an `allUsers` Invoker
+binding. `run.services.get` and `run.services.getIamPolicy` do not grant
+`run.services.list`. Without a project or service Invoker binding, invoke
+and `/run/` are denied. Root skips IAM evaluation.
 
 Knative create/replace runs the same Binary Authorization `admitTemplate` check
 as Admin API v2.

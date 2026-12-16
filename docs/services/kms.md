@@ -70,7 +70,7 @@ Checked on `projects/{project}`:
 - `cloudkms.cryptoKeys.create|list|update|getIamPolicy|setIamPolicy`
 - `cloudkms.cryptoKeyVersions.get|list|useToSign|viewPublicKey|destroy|restore`
 
-`cryptoKeys.get`, `:encrypt`, and `:decrypt` use `EvaluateAny` on the crypto key resource and the project, so a key IAM binding (for example `cloudkms.cryptoKeyVersions.useToDecrypt`) is enough. List and create stay project-scoped.
+`cryptoKeys.get`, `:encrypt`, and `:decrypt` use `EvaluateAny` on the crypto key resource and the project, so a key IAM binding (for example `cloudkms.cryptoKeyVersions.useToDecrypt`) is enough. List and create stay project-scoped. `setIamPolicy` stays authorized on the project. `POST /_noctaxris-gcp/lab/iamBindingAllowlist` can still limit new members on the crypto key resource `projects/{project}/locations/{location}/keyRings/{ring}/cryptoKeys/{key}`. Existing members can be written again. The root principal skips that limit.
 
 Predefined roles: `roles/cloudkms.viewer` is get/list only;
 `roles/cloudkms.admin` manages keys without encrypt/decrypt/sign;

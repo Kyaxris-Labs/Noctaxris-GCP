@@ -28,6 +28,7 @@ type principalFunc func(*http.Request) (authn.Principal, bool)
 // Colon custom methods sit inside the path segment (ServeMux-safe).
 func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:signUp", s.wrapOptional(principalFrom, s.signUp))
+	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/projects/{projectId}/tenants/{tenantId}/accounts:signUp", s.wrapOptional(principalFrom, s.signUp))
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:signInWithPassword", s.wrapOptional(principalFrom, s.signIn))
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:lookup", s.wrapOptional(principalFrom, s.lookup))
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:delete", s.wrapOptional(principalFrom, s.deleteAccount))
@@ -252,6 +253,12 @@ func (s *Service) signUp(w http.ResponseWriter, r *http.Request, _ authn.Princip
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
+	}
+	if tenantID := strings.TrimSpace(r.PathValue("tenantId")); tenantID != "" {
+		body.TenantID = tenantID
+	}
+	if projectID := strings.TrimSpace(r.PathValue("projectId")); projectID != "" {
+		body.TargetProjectID = projectID
 	}
 	if body.Email == "" || body.Password == "" {
 		gcperrors.InvalidArgument(w, "email and password are required")

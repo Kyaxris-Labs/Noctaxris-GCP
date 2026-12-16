@@ -52,6 +52,10 @@ copied (or `"rotated"` if none). When both rotation fields are set,
 `projects/{project}/secrets/{id}` **or** the project
 `projects/{projectId}` (OR).
 
+A lab RS256 OIDC bearer is accepted as the `email` claim, or `sub` when `email` is empty. IAM still runs. `roles/secretmanager.viewer` does not grant `secretmanager.versions.access`.
+
+`POST /_noctaxris-gcp/lab/iamBindingAllowlist` (`NOCTAXRIS_GCP_LAB_STANDALONE`, root bearer) can limit new members on `projects/{project}/secrets/{id}`. Members already stored can be written again. REST and gRPC `setIamPolicy` both apply it. The root principal skips it.
+
 Predefined roles map to distinct permission sets: `roles/secretmanager.viewer`
 is metadata get/list only; `roles/secretmanager.secretAccessor` includes
 `secretmanager.versions.access`; `roles/secretmanager.admin` covers

@@ -4,10 +4,15 @@
 
 ## 1.9.0
 
-Minor after 1.8.2: Scheduler HTTP catcher authorization and Pub/Sub publish and consume on the topic and subscription. Docker Hub: `kyaxris/noctaxris-gcp` (`1.9.0`, `1.9`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).
+Minor after 1.8.2: Scheduler HTTP catcher authorization, Pub/Sub publish and consume on the topic and subscription, an opt-in IAM member allowlist, and Cloud Run invoke for `allUsers`. Docker Hub: `kyaxris/noctaxris-gcp` (`1.9.0`, `1.9`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).
 
 - Cloud Scheduler records the minted `Authorization` header on lab HTTP catcher deliveries. `GET /_noctaxris-gcp/http-catcher` returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is omitted when the job names no token. An `oidcToken` job stores an RS256 lab OIDC token. An `oauthToken` job stores a lab access token. Create, update, and run reject a job that sets both token types, and a stored job that has both does not mint. Resume requires `iam.serviceAccounts.actAs` before it enables a job that names a service account.
 - `pubsub.topics.publish` is checked on `projects/{project}/topics/{topic}`. `pubsub.subscriptions.consume` is checked on `projects/{project}/subscriptions/{subscription}`. REST and gRPC reject any other name before IAM, so a project binding cannot authorize it. A well-formed name still inherits project bindings, and permission is checked before existence. A Cloud Scheduler Pub/Sub target must use that same topic resource.
+- `POST /_noctaxris-gcp/lab/iamBindingAllowlist` is registered only when `NOCTAXRIS_GCP_LAB_STANDALONE=1`. It is not a public path, and only the root token may call it. The body names a resource (`projects/{project}/secrets/{secret}` or `projects/{project}/locations/{location}/keyRings/{ring}/cryptoKeys/{key}`) and `members`. After that, `setIamPolicy` on that secret or crypto key accepts a new member only when the member is in the list. Members already on the policy can be written again. An empty list allows no new member. `clear: true` removes the limit. A resource with no registration, and the root principal, stay unchanged. Cloud KMS `setIamPolicy` remains authorized on the project.
+- Cloud Run `:invoke` allows `run.routes.invoke` for the caller or for an `allUsers` binding on the service or the project. `run.services.get` and `run.services.getIamPolicy` stay separate from `run.services.list`.
+- `POST /identitytoolkit.googleapis.com/v1/projects/{project}/tenants/{tenant}/accounts:signUp` is public. An unknown tenant is not found. A tenant with `allowPasswordSignup` false returns `admin-restricted-operation`. A successful sign-up stores `firebase.tenant` on the id token when `returnSecureToken` is true.
+- A lab OIDC bearer is accepted as the `email` or `sub` principal. Secret Manager then applies the secret IAM check, so `roles/secretmanager.viewer` still cannot call `versions.access`.
+- `roles/iam.serviceAccountUser` (`iam.serviceAccounts.actAs`) does not mint. `generateAccessToken` still requires `iam.serviceAccounts.getAccessToken`.
 
 ## 1.8.2
 

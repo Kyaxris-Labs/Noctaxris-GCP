@@ -149,7 +149,14 @@ The pair shipped in `docker/.env.example` is refused when listen is non-loopback
   not grant on it. Its service account is `roles/owner` on that project only.
   It cannot get the default project or call `setIamPolicy` on
   `organizations/noctaxris-gcp-org`. Projects whose parent is the lab
-  organization still inherit organization IAM.
+  organization still inherit organization IAM. The same flag registers
+  `POST /_noctaxris-gcp/lab/iamBindingAllowlist` (root only, not public).
+  A registered secret or crypto key accepts a new IAM member only from that
+  list. Members already on the policy can be written again. Cloud Run
+  `:invoke` allows `run.routes.invoke` from the caller or from `allUsers`
+  on the service or the project. A lab OIDC bearer authenticates as its
+  email, and Secret Manager still enforces IAM after that. `actAs` does
+  not mint an access token.
 - Non-root evaluation uses role bindings. `roles/owner` grants all permissions.
   `roles/editor` grants mutators except `*.setIamPolicy`, service-account
   token/signing impersonation (`getAccessToken`, `actAs`, `signBlob`, …),

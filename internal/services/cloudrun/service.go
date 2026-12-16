@@ -100,6 +100,31 @@ func (s *Service) requireAny(p authn.Principal, permission string, resources ...
 	return nil
 }
 
+// requireInvoke allows the caller, or an allUsers binding, to hold run.routes.invoke
+// on the service or the project. An authenticated caller who lacks the permission
+// still succeeds when allUsers has it.
+func (s *Service) requireInvoke(p authn.Principal, name, project string) error {
+	resources := []string{name, "projects/" + project}
+	hasP := p.Email != "" || p.IsRoot
+	ok, err := s.Authz.AllowPrincipalOrAllUsers(p.Email, p.IsRoot, hasP, "run.routes.invoke", resources...)
+	if err != nil {
+		return err
+	}
+	if ok {
+		return nil
+	}
+	if hasP {
+		ok, err = s.Authz.EvaluateAllUsersAny("run.routes.invoke", resources...)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return errDenied
+}
+
 var errDenied = fmt.Errorf("permission denied")
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -621,8 +646,8 @@ func (s *Service) deleteJob(w http.ResponseWriter, r *http.Request, p authn.Prin
 
 func (s *Service) invoke(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, id string) {
 	name := serviceName(project, location, id)
-	// Project binding or service-resource Invoker (roles/run.invoker → run.routes.invoke).
-	if err := s.requireAny(p, "run.routes.invoke", name, "projects/"+project); err != nil {
+	// The caller or an allUsers binding may hold run.routes.invoke on the service or the project.
+	if err := s.requireInvoke(p, name, project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}

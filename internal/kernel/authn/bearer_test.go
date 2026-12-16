@@ -143,6 +143,12 @@ func TestIsPublicPath(t *testing.T) {
 	if authn.IsPublicPath("/identitytoolkit.googleapis.com/v1/projects/p/accounts", false) {
 		t.Fatal("admin Identity Toolkit paths should require auth")
 	}
+	if !authn.IsPublicPath("/identitytoolkit.googleapis.com/v1/projects/p/tenants/open-t/accounts:signUp", false) {
+		t.Fatal("tenant signUp should be public")
+	}
+	if authn.IsPublicPath("/identitytoolkit.googleapis.com/v1/projects/p/tenants/open-t/accounts", false) {
+		t.Fatal("tenant admin paths should require auth")
+	}
 	// Prefix checks must use a cleaned path so /cdn/../ or /lb/../ cannot skip Bearer.
 	if authn.IsPublicPath("/cdn/../v1/projects", false) {
 		t.Fatal("cdn path traversal must not skip auth")

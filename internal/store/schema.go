@@ -375,6 +375,11 @@ CREATE TABLE IF NOT EXISTS ar_registry_blob_links (
   image_name TEXT NOT NULL,
   PRIMARY KEY (digest, image_name)
 );
+
+CREATE TABLE IF NOT EXISTS iam_binding_allowlists (
+  resource_name TEXT PRIMARY KEY,
+  members_json TEXT NOT NULL
+);
 `
 
 const schemaVersion = 1

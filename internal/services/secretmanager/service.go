@@ -407,6 +407,17 @@ func (s *Service) httpSetIamPolicy(w http.ResponseWriter, r *http.Request) {
 		gcperrors.InvalidArgument(w, "invalid setIamPolicy body")
 		return
 	}
+	var caller authn.Principal
+	if s.HTTPPrincipal != nil {
+		caller, _ = s.HTTPPrincipal(r)
+	}
+	if reject, err := s.Store.RejectNewIAMMembers(name, caller.IsRoot, req.Policy); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if reject {
+		gcperrors.PermissionDenied(w, "binding member is not permitted")
+		return
+	}
 	if err := s.Store.PutIAMPolicyJSON(name, req.Policy); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -906,6 +917,15 @@ func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyReque
 		return nil, err
 	}
 	pol := iamPolicyToAuthz(req.GetPolicy())
+	caller, err := s.GRPCPrincipal(ctx)
+	if err != nil {
+		return nil, status.Error(codes.Unauthenticated, "unauthenticated")
+	}
+	if reject, err := s.Store.RejectNewIAMMembers(req.GetResource(), caller.IsRoot, pol); err != nil {
+		return nil, status.Errorf(codes.Internal, "%v", err)
+	} else if reject {
+		return nil, status.Error(codes.PermissionDenied, "binding member is not permitted")
+	}
 	if err := s.Store.PutIAMPolicyJSON(req.GetResource(), pol); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}

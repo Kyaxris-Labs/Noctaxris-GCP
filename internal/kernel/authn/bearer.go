@@ -206,6 +206,9 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 		if strings.HasPrefix(path, "/identitytoolkit.googleapis.com/v1/accounts") {
 			return true
 		}
+		if identityToolkitTenantSignUp(path) {
+			return true
+		}
 		// Lab load balancer and CDN edge dataplane (intentional public GET/HEAD).
 		if strings.HasPrefix(path, "/lb/") || strings.HasPrefix(path, "/cdn/") {
 			return true
@@ -223,4 +226,19 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 		}
 		return false
 	}
+}
+
+func identityToolkitTenantSignUp(path string) bool {
+	const prefix = "/identitytoolkit.googleapis.com/v1/projects/"
+	const marker = "/tenants/"
+	const suffix = "/accounts:signUp"
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+		return false
+	}
+	rest := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
+	project, tenant, ok := strings.Cut(rest, marker)
+	if !ok || project == "" || tenant == "" {
+		return false
+	}
+	return !strings.Contains(project, "/") && !strings.Contains(tenant, "/")
 }

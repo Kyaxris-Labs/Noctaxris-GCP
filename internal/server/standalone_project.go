@@ -18,6 +18,7 @@ func (s *Server) registerStandaloneProject() {
 		return
 	}
 	s.mux.HandleFunc("POST "+standaloneProjectSeedPath, s.handleSeedStandaloneProject)
+	s.mux.HandleFunc("POST "+iamBindingAllowlistPath, s.handleIAMBindingAllowlist)
 }
 
 func (s *Server) handleSeedStandaloneProject(w http.ResponseWriter, r *http.Request) {

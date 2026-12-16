@@ -13,6 +13,7 @@ Client methods (emulator-shaped; identifier lookup still needs admin Bearer):
 | Method | Path |
 |--------|------|
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:signUp` |
+| `POST` | `/identitytoolkit.googleapis.com/v1/projects/{project}/tenants/{tenant}/accounts:signUp` |
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword` |
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:lookup` |
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:update` |
@@ -46,7 +47,7 @@ Password reset: `sendOobCode` with `requestType=PASSWORD_RESET` returns a lab `o
 
 `setCustomUserClaims` stores `customAttributes` / `claims` JSON on the user. Id tokens are HS256-signed with the process signing key (`alg: HS256`). Reserved claims (`user_id`, `sub`, `exp`, `iss`, `aud`, and related) are set by the mint path and cannot be overwritten by custom attributes. `verifyIdToken`, public lookup, and Bearer acceptance require a valid signature; unsigned tokens (`alg: none`) are rejected. Admin `createCustomToken` mints HS256 custom tokens; `:signInWithCustomToken` verifies that signature before minting an id token. Custom tokens are not accepted as control-plane Bearers. Every Toolkit localId (email-shaped or not) authenticates as principal `user:{uid}` so raw values cannot match `serviceAccount:` or `wif:` IAM bindings. Disabled users' id tokens fail Bearer acceptance and verify. Toolkit Bearers are not treated as `allUsers` / `allAuthenticatedUsers`.
 
-v2 tenant CRUD stores `allowPasswordSignup`. `accounts:signUp` with `tenantId` of a locked tenant (`allowPasswordSignup=false`) returns `admin-restricted-operation`. Open tenants accept email/password sign-up. When a user belongs to a tenant, minted id tokens include `firebase.tenant` (Identity Platform multi-tenancy claim), and user records returned from sign-up / sign-in / `accounts:lookup` include `tenantId`.
+v2 tenant CRUD stores `allowPasswordSignup`. `accounts:signUp` with a body `tenantId`, or `POST /identitytoolkit.googleapis.com/v1/projects/{project}/tenants/{tenant}/accounts:signUp`, uses that tenant. An unknown tenant is not found. A locked tenant (`allowPasswordSignup=false`) returns `admin-restricted-operation`. Open tenants accept email/password sign-up. The path is public. When a user belongs to a tenant, minted id tokens include `firebase.tenant` (Identity Platform multi-tenancy claim), and user records returned from sign-up / sign-in / `accounts:lookup` include `tenantId`.
 
 ## Client configuration
 

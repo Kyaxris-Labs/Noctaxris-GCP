@@ -209,6 +209,33 @@ func TestGenerateAccessTokenViewerDenied(t *testing.T) {
 	}
 }
 
+func TestGenerateAccessTokenActAsDoesNotMint(t *testing.T) {
+	h := openIAM(t)
+	const project = "noctaxris-gcp-local"
+	caller := seedServiceAccount(t, h.store, project, "actas-caller")
+	target := seedServiceAccount(t, h.store, project, "actas-target")
+	targetRes := "projects/" + project + "/serviceAccounts/" + target
+	if err := h.store.PutIAMPolicyJSON(targetRes, authz.Policy{
+		Etag: "v1",
+		Bindings: []authz.Binding{{
+			Role:    "roles/iam.serviceAccountUser",
+			Members: []string{"serviceAccount:" + caller},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.setWho(caller, false)
+	body := []byte(`{"scope":["https://www.googleapis.com/auth/cloud-platform"]}`)
+	req := httptest.NewRequest(http.MethodPost,
+		"/v1/projects/"+project+"/serviceAccounts/"+target+":generateAccessToken", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), `"accessToken"`) {
+		t.Fatalf("actAs generateAccessToken status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestGenerateAccessTokenHomeProjectNotCallerProject(t *testing.T) {
 	h := openIAM(t)
 	const projectP = "workload-p"

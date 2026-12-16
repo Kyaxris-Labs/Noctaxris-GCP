@@ -135,7 +135,7 @@ Authz uses `EvaluateAny` for `iam.serviceAccounts.getAccessToken` on the SA
 resource **or** the parent project. Bind
 `roles/iam.serviceAccountTokenCreator` on the target SA (or grant
 `getAccessToken` via `roles/owner` / an explicit project binding). Basic
-`roles/viewer` and `roles/editor` do **not** grant token impersonation. Root
+`roles/viewer`, `roles/editor`, and `roles/iam.serviceAccountUser` (`iam.serviceAccounts.actAs`) do **not** grant token impersonation. `generateAccessToken` still requires `iam.serviceAccounts.getAccessToken`. Root
 still bypasses.
 
 When `NOCTAXRIS_GCP_VPCSC_ENFORCE` is on, `generateAccessToken`, `signBlob`,

@@ -490,6 +490,13 @@ func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.P
 		gcperrors.InvalidArgument(w, "invalid setIamPolicy body")
 		return
 	}
+	if reject, err := s.Store.RejectNewIAMMembers(name, p.IsRoot, req.Policy); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if reject {
+		gcperrors.PermissionDenied(w, "binding member is not permitted")
+		return
+	}
 	if err := s.Store.PutIAMPolicyJSON(name, req.Policy); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
