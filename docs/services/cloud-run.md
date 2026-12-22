@@ -159,10 +159,11 @@ Checked on `projects/{project}` for control-plane actions:
 - `run.jobs.create|get|list|update|delete`
 
 `:invoke` and the `/run/` nested browser proxy both use Invoker
-(`run.routes.invoke`) on the **service resource** and the project. An
+(`run.routes.invoke`) on the **service resource** and the project unless the service has `invokerIamDisabled: true` (from create/patch body or template annotation `run.googleapis.com/invoker-iam-disabled: "true"`), in which case `:invoke` and `/run/` still require the service to exist but skip Invoker IAM. An
 authenticated caller is allowed when that caller holds the permission or
 when `allUsers` does. Anonymous `/run/` callers need an `allUsers` Invoker
-binding. `run.services.get` and `run.services.getIamPolicy` do not grant
+binding unless `invokerIamDisabled` is true. `run.services.get` and
+`run.services.getIamPolicy` do not grant
 `run.services.list`. Without a project or service Invoker binding, invoke
 and `/run/` are denied. Root skips IAM evaluation.
 

@@ -45,7 +45,7 @@ func TestUpdateRunServiceNested(t *testing.T) {
 		t.Fatalf("nested=%#v", got)
 	}
 
-	patched, ok, err := st.UpdateRunService(name, `{"containers":[{"image":"x"}]}`, "", "")
+	patched, ok, err := st.UpdateRunService(name, `{"containers":[{"image":"x"}]}`, "", "", nil)
 	if err != nil || !ok {
 		t.Fatalf("patch: %v %v", ok, err)
 	}

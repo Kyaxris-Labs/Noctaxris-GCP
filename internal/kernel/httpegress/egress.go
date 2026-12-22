@@ -27,8 +27,14 @@ const EnvHTTPAllowlist = "NOCTAXRIS_GCP_HTTP_ALLOWLIST"
 // LabHTTPCatcherPath is the in-process catcher used by unit tests and local hooks.
 const LabHTTPCatcherPath = "/_noctaxris-gcp/http-catcher"
 
+// LabHTTPCatcherAliasPath is the strip-product catcher path exposed to players.
+const LabHTTPCatcherAliasPath = "/_lab/http-catcher"
+
 // LabOIDCLabWellKnownPrefix is the public OIDC discovery/JWKS mount for STS verify self-fetch.
 const LabOIDCLabWellKnownPrefix = "/_noctaxris-gcp/oidc-lab/.well-known/"
+
+// LabOIDCLabAliasWellKnownPrefix is the strip-product OIDC discovery/JWKS mount.
+const LabOIDCLabAliasWellKnownPrefix = "/_lab/oidc-lab/.well-known/"
 
 // LabListenPort is the default API port used for lab-local delivery checks.
 const LabListenPort = "4588"
@@ -58,16 +64,21 @@ func Validate(endpoint string) error {
 	return nil
 }
 
-// IsLabCatcher reports whether u is the loopback catcher on the lab API port.
+// IsLabCatcher reports whether u is the in-process lab HTTP catcher sink.
+// The emulator records these deliveries without any outbound request, so the
+// path is accepted on any host and port (challenge host mappings are dynamic).
 func IsLabCatcher(u *url.URL, scheme string) bool {
-	if !isLoopbackHost(u.Hostname()) {
+	if u == nil {
 		return false
 	}
-	if portOrDefault(u, scheme) != LabListenPort {
+	if scheme != "http" && scheme != "https" {
 		return false
 	}
 	path := u.Path
-	return path == LabHTTPCatcherPath || strings.HasPrefix(path, LabHTTPCatcherPath+"/")
+	if path == LabHTTPCatcherPath || strings.HasPrefix(path, LabHTTPCatcherPath+"/") {
+		return true
+	}
+	return path == LabHTTPCatcherAliasPath || strings.HasPrefix(path, LabHTTPCatcherAliasPath+"/")
 }
 
 // IsLabOIDC reports loopback oidc-lab discovery/JWKS (STS verify self-fetch on any lab listener port).
@@ -75,7 +86,8 @@ func IsLabOIDC(u *url.URL, scheme string) bool {
 	if !isLoopbackHost(u.Hostname()) {
 		return false
 	}
-	return strings.HasPrefix(u.Path, LabOIDCLabWellKnownPrefix)
+	return strings.HasPrefix(u.Path, LabOIDCLabWellKnownPrefix) ||
+		strings.HasPrefix(u.Path, LabOIDCLabAliasWellKnownPrefix)
 }
 
 // IsLabLocal reports delivery to the lab API port (self-invoke theatre).

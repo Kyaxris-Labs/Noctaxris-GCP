@@ -44,14 +44,63 @@ type Service struct {
 func (s *Service) RegisterREST(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/projects/{project}/secrets", s.httpCreateSecret)
 	mux.HandleFunc("GET /v1/projects/{project}/secrets", s.httpListSecrets)
-	mux.HandleFunc("GET /v1/projects/{project}/secrets/{secret}", s.httpGetSecret)
-	mux.HandleFunc("PATCH /v1/projects/{project}/secrets/{secret}", s.httpPatchSecret)
-	mux.HandleFunc("DELETE /v1/projects/{project}/secrets/{secret}", s.httpDeleteSecret)
-	// Colon custom methods live inside path values (Go ServeMux forbids `{id}:action`).
-	mux.HandleFunc("POST /v1/projects/{project}/secrets/{secret}", s.httpSecretPost)
-	mux.HandleFunc("GET /v1/projects/{project}/secrets/{secret}/versions", s.httpListVersions)
-	mux.HandleFunc("GET /v1/projects/{project}/secrets/{secret}/versions/{version}", s.httpVersionGet)
-	mux.HandleFunc("POST /v1/projects/{project}/secrets/{secret}/versions/{version}", s.httpVersionPost)
+	// Secret ids can carry a namespaced slash (for example railmount/release).
+	// Parse the remainder ourselves so gcloud, which does not percent-encode the
+	// slash when building the URL path, reaches the same handlers.
+	mux.HandleFunc("GET /v1/projects/{project}/secrets/{rest...}", s.httpSecretRestGet)
+	mux.HandleFunc("PATCH /v1/projects/{project}/secrets/{rest...}", s.httpSecretRestPatch)
+	mux.HandleFunc("DELETE /v1/projects/{project}/secrets/{rest...}", s.httpSecretRestDelete)
+	mux.HandleFunc("POST /v1/projects/{project}/secrets/{rest...}", s.httpSecretRestPost)
+}
+
+func splitSecretVersionRest(rest string) (secretID, version string, hasVersion, isList bool) {
+	if strings.HasSuffix(rest, "/versions") {
+		return strings.TrimSuffix(rest, "/versions"), "", false, true
+	}
+	if idx := strings.LastIndex(rest, "/versions/"); idx >= 0 {
+		return rest[:idx], rest[idx+len("/versions/"):], true, false
+	}
+	return rest, "", false, false
+}
+
+func (s *Service) httpSecretRestGet(w http.ResponseWriter, r *http.Request) {
+	rest := r.PathValue("rest")
+	secretID, version, hasVersion, isList := splitSecretVersionRest(rest)
+	switch {
+	case isList:
+		r.SetPathValue("secret", secretID)
+		s.httpListVersions(w, r)
+	case hasVersion:
+		r.SetPathValue("secret", secretID)
+		r.SetPathValue("version", version)
+		s.httpVersionGet(w, r)
+	default:
+		r.SetPathValue("secret", rest)
+		s.httpGetSecret(w, r)
+	}
+}
+
+func (s *Service) httpSecretRestPatch(w http.ResponseWriter, r *http.Request) {
+	r.SetPathValue("secret", r.PathValue("rest"))
+	s.httpPatchSecret(w, r)
+}
+
+func (s *Service) httpSecretRestDelete(w http.ResponseWriter, r *http.Request) {
+	r.SetPathValue("secret", r.PathValue("rest"))
+	s.httpDeleteSecret(w, r)
+}
+
+func (s *Service) httpSecretRestPost(w http.ResponseWriter, r *http.Request) {
+	rest := r.PathValue("rest")
+	secretID, version, hasVersion, _ := splitSecretVersionRest(rest)
+	if hasVersion {
+		r.SetPathValue("secret", secretID)
+		r.SetPathValue("version", version)
+		s.httpVersionPost(w, r)
+		return
+	}
+	r.SetPathValue("secret", rest)
+	s.httpSecretPost(w, r)
 }
 
 // RegisterGRPC attaches SecretManagerService to gs.
@@ -219,7 +268,18 @@ func (s *Service) httpListSecrets(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) httpGetSecret(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
-	secretID, _ := splitColonAction(r.PathValue("secret"))
+	secretID, action := splitColonAction(r.PathValue("secret"))
+	if action != "" {
+		switch action {
+		case "getIamPolicy":
+			s.httpGetIamPolicy(w, r)
+		case "testIamPermissions":
+			s.httpTestIamPermissions(w, r)
+		default:
+			gcperrors.InvalidArgument(w, "unsupported secret method")
+		}
+		return
+	}
 	name := secretResourceName(project, secretID)
 	if !s.requireSecretHTTP(w, r, "secretmanager.secrets.get", name, project) {
 		return

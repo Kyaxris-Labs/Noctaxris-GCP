@@ -16,7 +16,7 @@ func TestIsRegistryV2Path(t *testing.T) {
 		{"/v2/", true},
 		{"/v2/foo/blobs/sha256:abc", true},
 		{"/v2/foo/manifests/latest", true},
-		{"/v2/foo/tags/list", false},
+		{"/v2/foo/tags/list", true},
 		{"/v1/repos", false},
 		{"", false},
 	}

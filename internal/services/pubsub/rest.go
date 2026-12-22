@@ -404,7 +404,8 @@ func (h *restHandler) getSubscription(w http.ResponseWriter, r *http.Request) {
 func (h *restHandler) patchSubscription(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.update", projectResource(project)) {
+	name := subName(project, subID)
+	if !h.requireExact(w, r, "pubsub.subscriptions.update", name, "subscriptions", "invalid subscription name") {
 		return
 	}
 	var body struct {
@@ -443,7 +444,7 @@ func (h *restHandler) patchSubscription(w http.ResponseWriter, r *http.Request) 
 			MaxDeliveryAttempts: body.DeadLetterPolicy.MaxDeliveryAttempts,
 		}
 	}
-	updated, err := h.svc.Store.UpdateSubscription(subName(project, subID), body.AckDeadlineSeconds, push, body.Labels, body.Filter, deadLetter, body.EnableExactlyOnceDelivery, oidc)
+	updated, err := h.svc.Store.UpdateSubscription(name, body.AckDeadlineSeconds, push, body.Labels, body.Filter, deadLetter, body.EnableExactlyOnceDelivery, oidc)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			gcperrors.NotFound(w, err.Error())
@@ -455,6 +456,9 @@ func (h *restHandler) patchSubscription(w http.ResponseWriter, r *http.Request) 
 		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
+	}
+	if push != nil && strings.TrimSpace(*push) != "" {
+		h.svc.deliverPushBacklog(name)
 	}
 	writeJSON(w, http.StatusOK, subscriptionJSON(updated))
 }
@@ -583,7 +587,8 @@ func (h *restHandler) modifyAckDeadline(w http.ResponseWriter, r *http.Request) 
 func (h *restHandler) modifyPushConfig(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.update", projectResource(project)) {
+	name := subName(project, subID)
+	if !h.requireExact(w, r, "pubsub.subscriptions.update", name, "subscriptions", "invalid subscription name") {
 		return
 	}
 	var body struct {
@@ -602,7 +607,7 @@ func (h *restHandler) modifyPushConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oidc := &store.PubSubOIDCToken{ServiceAccountEmail: email, Audience: aud}
-	updated, err := h.svc.Store.UpdateSubscription(subName(project, subID), nil, &ep, nil, nil, nil, nil, oidc)
+	updated, err := h.svc.Store.UpdateSubscription(name, nil, &ep, nil, nil, nil, nil, oidc)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			gcperrors.NotFound(w, "subscription not found")
@@ -611,6 +616,7 @@ func (h *restHandler) modifyPushConfig(w http.ResponseWriter, r *http.Request) {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
+	h.svc.deliverPushBacklog(name)
 	writeJSON(w, http.StatusOK, subscriptionJSON(updated))
 }
 

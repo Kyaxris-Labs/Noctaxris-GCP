@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -668,20 +669,54 @@ func (h *Handler) listObjects(w http.ResponseWriter, r *http.Request) {
 	}
 	prefix := r.URL.Query().Get("prefix")
 	delimiter := r.URL.Query().Get("delimiter")
+	versions := xmlVersionsRequested(r.URL.Query())
+	if versions {
+		gens, err := h.Store.ListObjectGenerations(bucket, prefix)
+		if err != nil {
+			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+			return
+		}
+		items := make([]map[string]any, 0, len(gens))
+		prefixSet := map[string]struct{}{}
+		for i := range gens {
+			if delimiter != "" {
+				rest := strings.TrimPrefix(gens[i].Name, prefix)
+				if idx := strings.Index(rest, delimiter); idx >= 0 {
+					prefixSet[prefix+rest[:idx+len(delimiter)]] = struct{}{}
+					continue
+				}
+			}
+			items = append(items, objectJSON(r, &gens[i]))
+		}
+		out := map[string]any{"kind": "storage#objects", "items": items}
+		if len(prefixSet) > 0 {
+			prefixes := make([]string, 0, len(prefixSet))
+			for p := range prefixSet {
+				prefixes = append(prefixes, p)
+			}
+			sort.Strings(prefixes)
+			out["prefixes"] = prefixes
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	var items []map[string]any
 	result, err := h.Store.ListObjectsDelimited(bucket, prefix, delimiter)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	items := make([]map[string]any, 0, len(result.Items))
+	items = make([]map[string]any, 0, len(result.Items))
 	for i := range result.Items {
 		items = append(items, objectJSON(r, &result.Items[i]))
 	}
-	resp := map[string]any{"kind": "storage#objects", "items": items}
 	if len(result.Prefixes) > 0 {
-		resp["prefixes"] = result.Prefixes
+		writeJSON(w, http.StatusOK, map[string]any{
+			"kind": "storage#objects", "items": items, "prefixes": result.Prefixes,
+		})
+		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, map[string]any{"kind": "storage#objects", "items": items})
 }
 
 func (h *Handler) getOrDownloadObject(w http.ResponseWriter, r *http.Request) {

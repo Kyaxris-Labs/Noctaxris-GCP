@@ -234,9 +234,56 @@ func TestRegistryV2GrantDownloadArtifactsPull200(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("granted manifest status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	rec = f.do(http.MethodPut, "/v2/"+name+"/manifests/v2", []byte(`{"schemaVersion":2}`), nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("pull-only manifest push status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Repository-scoped pull grant covers tags list too (no project-level grant).
+	repoScoped := "scoped-puller@" + project + ".iam.gserviceaccount.com"
+	repoResource := "projects/" + project + "/locations/" + artifactregistry.DefaultLocation + "/repositories/lab"
+	if err := f.st.PutIAMPolicyJSON(repoResource, authz.Policy{
+		Bindings: []authz.Binding{{
+			Role:    "projects/" + project + "/roles/arPull",
+			Members: []string{"serviceAccount:" + repoScoped},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.who = authn.Principal{Email: repoScoped, IsRoot: false}
+	rec = f.do(http.MethodGet, "/v2/"+name+"/tags/list", nil, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("repo-scoped tags list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var tagDoc struct {
+		Name string   `json:"name"`
+		Tags []string `json:"tags"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &tagDoc); err != nil {
+		t.Fatal(err)
+	}
+	if tagDoc.Name != name || len(tagDoc.Tags) != 1 || tagDoc.Tags[0] != "latest" {
+		t.Fatalf("tags list=%#v", tagDoc)
+	}
+
+	f.who = authn.Principal{Email: puller, IsRoot: false}
 	rec = f.do(http.MethodPost, "/v2/"+name+"/blobs/uploads/", nil, nil)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("puller must not push status=%d", rec.Code)
+	}
+}
+
+func TestRegistryV2TagsListRequiresPullGrant(t *testing.T) {
+	f := setupRegistry(t)
+	name := "noctaxris-gcp-local/lab/private"
+	rec := f.do(http.MethodPut, "/v2/"+name+"/manifests/v1", []byte(`{"schemaVersion":2}`), nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("seed manifest status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	f.who = authn.Principal{Email: "nobody@example.com", IsRoot: false}
+	rec = f.do(http.MethodGet, "/v2/"+name+"/tags/list", nil, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("denied tags list status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 

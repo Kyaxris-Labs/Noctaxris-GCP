@@ -690,6 +690,31 @@ func (s *Store) ModifyAckDeadline(subscription string, ackIDs []string, ackDeadl
 	return tx.Commit()
 }
 
+// ListPendingPushMessages lists message copies still queued for a subscription.
+func (s *Store) ListPendingPushMessages(subscription string) ([]PubSubMessage, error) {
+	rows, err := s.db.Query(
+		`SELECT id, subscription, topic, data, attributes_json, publish_time, ack_id, COALESCE(ack_deadline, ''), delivered,
+		        COALESCE(delivery_attempts, 0)
+		 FROM pubsub_messages WHERE subscription = ? ORDER BY publish_time`,
+		subscription,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PubSubMessage
+	for rows.Next() {
+		var m PubSubMessage
+		var delivered int
+		if err := rows.Scan(&m.ID, &m.Subscription, &m.Topic, &m.Data, &m.AttributesJSON, &m.PublishTime, &m.AckID, &m.AckDeadline, &delivered, &m.DeliveryAttempts); err != nil {
+			return nil, err
+		}
+		m.Delivered = delivered != 0
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // SeekToTime seeks a subscription to time t:
 // messages with publish_time < t are deleted (acked); later messages have ack state cleared.
 func (s *Store) SeekToTime(subscription string, t time.Time) error {

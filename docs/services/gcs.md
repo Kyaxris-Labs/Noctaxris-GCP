@@ -27,7 +27,7 @@ Noctaxris-GCP (`127.0.0.1:4588` by default).
 | V4 signed URL | `POST .../o/{object}:generateSignedUrl` + verify query signature on GET/PUT |
 | HMAC keys | `POST` / `GET` / `DELETE /storage/v1/projects/{project}/hmacKeys[/{accessId}]` (`storage.hmacKeys.*`) |
 | XML API | `GET` / `PUT /storage/xml/{bucket}[/{object}]` with `Authorization: GOOG4-HMAC-SHA256`; list supports `?versions=true` |
-| Versioning | Each write creates a new generation; list/get default to latest |
+| Versioning | Each write creates a new generation; list/get default to latest; JSON `GET /storage/v1/b/{bucket}/o?versions=true` lists every generation (same as XML list) |
 
 Object bytes live under `$NOCTAXRIS_GCP_DATA_ROOT/gcs/{bucket}/...`. Bucket names
 must be a single DNS-style label (3–63 lowercase chars; no path separators or

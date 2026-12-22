@@ -39,6 +39,7 @@ func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("GET /v1/accessPolicies/{policy}/servicePerimeters/{perimeter}", s.wrap(principalFrom, s.getPerimeter))
 	mux.HandleFunc("PATCH /v1/accessPolicies/{policy}/servicePerimeters/{perimeter}", s.wrap(principalFrom, s.patchPerimeter))
 	mux.HandleFunc("DELETE /v1/accessPolicies/{policy}/servicePerimeters/{perimeter}", s.wrap(principalFrom, s.deletePerimeter))
+	mux.HandleFunc("GET /v1/operations/{operation}", s.wrap(principalFrom, s.getOperation))
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, p authn.Principal)
@@ -103,16 +104,32 @@ func decodeBody(r *http.Request) (map[string]any, error) {
 func authzResource(parent string) string {
 	parent = strings.TrimSpace(parent)
 	if parent == "" {
-		return "organizations/noctaxris-gcp-org"
+		return store.ActiveOrganizationName()
 	}
 	return parent
 }
 
-func writeDoneOperation(w http.ResponseWriter, name string, response map[string]any) {
+func writeDoneOperation(w http.ResponseWriter, _ string, response map[string]any) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name":     name,
+		"name":     "operations/acat.p2-" + uuid.NewString(),
 		"done":     true,
 		"response": response,
+	})
+}
+
+// getOperation answers the global Operations poll gcloud performs after an
+// Access Context Manager update. The route applies changes synchronously, so
+// every returned operation is already done.
+func (s *Service) getOperation(w http.ResponseWriter, r *http.Request, _ authn.Principal) {
+	op := strings.TrimSpace(r.PathValue("operation"))
+	if op == "" {
+		gcperrors.NotFound(w, "operation not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":     "operations/" + op,
+		"done":     true,
+		"response": map[string]any{},
 	})
 }
 
@@ -128,7 +145,7 @@ func (s *Service) createPolicy(w http.ResponseWriter, r *http.Request, p authn.P
 		parent = r.URL.Query().Get("parent")
 	}
 	if parent == "" {
-		parent = "organizations/noctaxris-gcp-org"
+		parent = store.ActiveOrganizationName()
 	}
 	if err := s.require(p, "accesscontextmanager.policies.create", authzResource(parent)); err != nil {
 		writeAuthzErr(w, err)
@@ -469,7 +486,21 @@ func (s *Service) patchPerimeter(w http.ResponseWriter, r *http.Request, p authn
 		}
 	}
 	if mask == "" || fieldInMask(mask, "status") {
-		if _, ok := body["status"]; ok {
+		if incoming, ok := body["status"].(map[string]any); ok {
+			existing := map[string]any{}
+			if cur.StatusJSON != "" {
+				_ = json.Unmarshal([]byte(cur.StatusJSON), &existing)
+			}
+			for k, v := range incoming {
+				existing[k] = v
+			}
+			raw, err := json.Marshal(existing)
+			if err != nil {
+				gcperrors.InvalidArgument(w, "invalid status")
+				return
+			}
+			cur.StatusJSON = string(raw)
+		} else if _, ok := body["status"]; ok {
 			cur.StatusJSON = marshalOptional(body["status"])
 		}
 	}
@@ -587,7 +618,8 @@ func marshalOptional(v any) string {
 
 func fieldInMask(mask, field string) bool {
 	for _, part := range strings.Split(mask, ",") {
-		if strings.TrimSpace(part) == field {
+		part = strings.TrimSpace(part)
+		if part == field || strings.HasPrefix(part, field+".") {
 			return true
 		}
 	}

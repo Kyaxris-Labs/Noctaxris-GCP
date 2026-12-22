@@ -214,3 +214,45 @@ func TestDeliverPushDeadLetterAfterMaxAttempts(t *testing.T) {
 		t.Fatalf("dl attrs = %#v", attrs)
 	}
 }
+
+func TestDeliverPushBacklogOnRepoint(t *testing.T) {
+	st := openTestStore(t)
+	store.ClearHTTPCatcher()
+	t.Cleanup(store.ClearHTTPCatcher)
+
+	project := "noctaxris-gcp-local"
+	topic := "projects/" + project + "/topics/backlog-topic"
+	sub := "projects/" + project + "/subscriptions/backlog-sub"
+	blocked := "https://example.com/partner-ingest"
+	catcher := "http://127.0.0.1:4588/_noctaxris-gcp/http-catcher/outflow-backlog"
+
+	if _, created, err := st.CreateTopic(topic, project); err != nil || !created {
+		t.Fatalf("topic: created=%v err=%v", created, err)
+	}
+	if _, created, err := st.CreateSubscriptionFull(sub, topic, project, 10, blocked, nil, "", "", 0, false, "", ""); err != nil || !created {
+		t.Fatalf("sub: created=%v err=%v", created, err)
+	}
+
+	svc := &Service{Store: st}
+	_, copies, err := st.PublishFanout(topic, []byte("backlog-body"), map[string]string{"sample_ref": "MLB-FLAG-0001"})
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("fanout: copies=%d err=%v", len(copies), err)
+	}
+	svc.deliverPush(copies)
+	if pending, err := st.ListPendingPushMessages(sub); err != nil || len(pending) != 1 {
+		t.Fatalf("want one pending copy after blocked push, got %d err=%v", len(pending), err)
+	}
+
+	if _, err := st.UpdateSubscription(sub, nil, &catcher, nil, nil, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	svc.deliverPushBacklog(sub)
+
+	caught := store.ListHTTPCatcher()
+	if len(caught) == 0 {
+		t.Fatal("expected catcher delivery after repoint")
+	}
+	if pending, err := st.ListPendingPushMessages(sub); err != nil || len(pending) != 0 {
+		t.Fatalf("backlog should be acked, still %d pending", len(pending))
+	}
+}

@@ -50,6 +50,36 @@ func TestNestedRunProxyRequiresInvoker(t *testing.T) {
 	}
 }
 
+func TestNestedRunProxyInvokerIamDisabledAllowsAnonymous(t *testing.T) {
+	t.Setenv(cloudrun.EnvPublicURIBase, "")
+	_, res := nestedBackend(t)
+	eng := &fakeEngine{result: res}
+	mux, st := mountNestedCloudRunAnon(t, eng)
+	base := "/v2/projects/noctaxris-gcp-local/locations/us-central1/services"
+	openTpl := `{"invokerIamDisabled":true,"template":{"containers":[{"image":"x","ports":[{"containerPort":8080}]}]},"traffic":[{"type":"TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST","percent":100}]}`
+	rec := doJSON(mux, http.MethodPost, base+"?serviceId=open", openTpl)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create open service=%d %s", rec.Code, rec.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodGet, "/run/noctaxris-gcp-local/us-central1/open/", nil)
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "hello-from-nested" {
+		t.Fatalf("invokerIamDisabled anonymous proxy=%d %q", rec.Code, rec.Body.String())
+	}
+	name := "projects/noctaxris-gcp-local/locations/us-central1/services/open"
+	if err := st.PutIAMPolicyJSON(name, authz.Policy{
+		Bindings: []authz.Binding{{Role: "roles/run.invoker", Members: []string{"serviceAccount:ops@example.com"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/run/noctaxris-gcp-local/us-central1/open/again", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("invokerIamDisabled with ops-only invoker policy=%d %q", rec.Code, rec.Body.String())
+	}
+}
+
 func TestNestedRunProxyInvokerPrincipalNotAllUsers(t *testing.T) {
 	t.Setenv(cloudrun.EnvPublicURIBase, "")
 	_, res := nestedBackend(t)

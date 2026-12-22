@@ -202,6 +202,9 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 		if path == "/_noctaxris-gcp/http-catcher" || strings.HasPrefix(path, "/_noctaxris-gcp/http-catcher/") {
 			return true
 		}
+		if path == "/_lab/http-catcher" || strings.HasPrefix(path, "/_lab/http-catcher/") {
+			return true
+		}
 		// Identity Toolkit client auth methods (Firebase Auth emulator shape).
 		if strings.HasPrefix(path, "/identitytoolkit.googleapis.com/v1/accounts") {
 			return true
@@ -218,7 +221,8 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 			return true
 		}
 		// oidc-lab discovery/JWKS (STS verify self-fetch must not require Bearer).
-		if strings.HasPrefix(path, "/_noctaxris-gcp/oidc-lab/.well-known/") {
+		if strings.HasPrefix(path, "/_noctaxris-gcp/oidc-lab/.well-known/") ||
+			strings.HasPrefix(path, "/_lab/oidc-lab/.well-known/") {
 			return true
 		}
 		if strings.HasPrefix(path, "/computeMetadata/v1") {

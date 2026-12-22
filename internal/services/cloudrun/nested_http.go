@@ -72,10 +72,6 @@ func (s *Service) mountRunProxy(mux *http.ServeMux, principalFrom principalFunc)
 func (s *Service) handleRunProxy(w http.ResponseWriter, r *http.Request, principalFrom principalFunc) {
 	project := r.PathValue("project")
 	name := serviceName(project, r.PathValue("location"), r.PathValue("service"))
-	if err := s.requireRunInvoker(r, principalFrom, name, project); err != nil {
-		writeAuthzErr(w, err)
-		return
-	}
 	svc, ok, err := s.Store.GetRunService(name)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -84,6 +80,12 @@ func (s *Service) handleRunProxy(w http.ResponseWriter, r *http.Request, princip
 	if !ok {
 		gcperrors.NotFound(w, "Service not found")
 		return
+	}
+	if !svc.InvokerIamDisabled {
+		if err := s.requireRunInvoker(r, principalFrom, name, project); err != nil {
+			writeAuthzErr(w, err)
+			return
+		}
 	}
 	s.proxyNested(w, r, svc, r.PathValue("path"))
 }

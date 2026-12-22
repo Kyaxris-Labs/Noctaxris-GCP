@@ -50,6 +50,9 @@ func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("GET /identitytoolkit.googleapis.com/v2/projects/{project}/tenants", s.wrap(principalFrom, s.listTenants))
 	mux.HandleFunc("GET /identitytoolkit.googleapis.com/v2/projects/{project}/tenants/{tenant}", s.wrap(principalFrom, s.getTenant))
 	mux.HandleFunc("PATCH /identitytoolkit.googleapis.com/v2/projects/{project}/tenants/{tenant}", s.wrap(principalFrom, s.patchTenant))
+
+	mux.HandleFunc("GET /identitytoolkit.googleapis.com/v2/projects/{project}/config", s.wrap(principalFrom, s.getIdentityPlatformConfig))
+	mux.HandleFunc("PATCH /identitytoolkit.googleapis.com/v2/projects/{project}/config", s.wrap(principalFrom, s.patchIdentityPlatformConfig))
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, p authn.Principal)
@@ -265,6 +268,17 @@ func (s *Service) signUp(w http.ResponseWriter, r *http.Request, _ authn.Princip
 		return
 	}
 	project := s.projectFromBody(r, body.TargetProjectID)
+	if body.TenantID == "" {
+		cfg, _, err := s.Store.GetIdentityPlatformConfig(project)
+		if err != nil {
+			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+			return
+		}
+		if cfg.DisabledUserSignup {
+			gcperrors.InvalidArgument(w, "OPERATION_NOT_ALLOWED")
+			return
+		}
+	}
 	if body.TenantID != "" {
 		t, ok, err := s.Store.GetIdentityTenant(project, body.TenantID)
 		if err != nil {
@@ -273,6 +287,10 @@ func (s *Service) signUp(w http.ResponseWriter, r *http.Request, _ authn.Princip
 		}
 		if !ok {
 			gcperrors.NotFound(w, "tenant not found")
+			return
+		}
+		if t.DisabledUserSignup {
+			gcperrors.InvalidArgument(w, "ADMIN_ONLY_OPERATION")
 			return
 		}
 		if !t.AllowPasswordSignup {
@@ -881,7 +899,12 @@ func tenantJSON(t *store.IdentityTenant) map[string]any {
 		"name":                t.Name,
 		"displayName":         t.DisplayName,
 		"allowPasswordSignup": t.AllowPasswordSignup,
-		"createTime":          t.CreatedAt,
+		"client": map[string]any{
+			"permissions": map[string]any{
+				"disabled_user_signup": t.DisabledUserSignup,
+			},
+		},
+		"createTime": t.CreatedAt,
 	}
 }
 
@@ -895,6 +918,12 @@ func (s *Service) createTenant(w http.ResponseWriter, r *http.Request, p authn.P
 	var body struct {
 		DisplayName         string `json:"displayName"`
 		AllowPasswordSignup *bool  `json:"allowPasswordSignup"`
+		Client              *struct {
+			Permissions *struct {
+				DisabledUserSignup      *bool `json:"disabled_user_signup"`
+				DisabledUserSignupCamel *bool `json:"disabledUserSignup"`
+			} `json:"permissions"`
+		} `json:"client"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	if tenantID == "" {
@@ -904,8 +933,16 @@ func (s *Service) createTenant(w http.ResponseWriter, r *http.Request, p authn.P
 	if body.AllowPasswordSignup != nil {
 		allow = *body.AllowPasswordSignup
 	}
+	disabled := false
+	if body.Client != nil && body.Client.Permissions != nil {
+		if body.Client.Permissions.DisabledUserSignup != nil {
+			disabled = *body.Client.Permissions.DisabledUserSignup
+		} else if body.Client.Permissions.DisabledUserSignupCamel != nil {
+			disabled = *body.Client.Permissions.DisabledUserSignupCamel
+		}
+	}
 	t, created, err := s.Store.CreateIdentityTenant(store.IdentityTenant{
-		ProjectID: project, TenantID: tenantID, DisplayName: body.DisplayName, AllowPasswordSignup: allow,
+		ProjectID: project, TenantID: tenantID, DisplayName: body.DisplayName, AllowPasswordSignup: allow, DisabledUserSignup: disabled,
 	})
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -963,9 +1000,22 @@ func (s *Service) patchTenant(w http.ResponseWriter, r *http.Request, p authn.Pr
 	var body struct {
 		DisplayName         *string `json:"displayName"`
 		AllowPasswordSignup *bool   `json:"allowPasswordSignup"`
+		Client              *struct {
+			Permissions *struct {
+				DisabledUserSignup      *bool `json:"disabled_user_signup"`
+				DisabledUserSignupCamel *bool `json:"disabledUserSignup"`
+			} `json:"permissions"`
+		} `json:"client"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	t, ok, err := s.Store.PatchIdentityTenant(project, r.PathValue("tenant"), body.AllowPasswordSignup, body.DisplayName)
+	var disabled *bool
+	if body.Client != nil && body.Client.Permissions != nil {
+		disabled = body.Client.Permissions.DisabledUserSignup
+		if disabled == nil {
+			disabled = body.Client.Permissions.DisabledUserSignupCamel
+		}
+	}
+	t, ok, err := s.Store.PatchIdentityTenant(project, r.PathValue("tenant"), body.AllowPasswordSignup, body.DisplayName, disabled)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return

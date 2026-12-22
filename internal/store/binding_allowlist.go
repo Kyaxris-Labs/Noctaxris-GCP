@@ -83,7 +83,7 @@ func (s *Store) RejectNewIAMMembers(resource string, isRoot bool, next authz.Pol
 			allow[member] = struct{}{}
 		}
 	}
-	previous := map[string]struct{}{}
+	prevByRole := map[string]map[string]struct{}{}
 	prevRaw, ok, err := s.GetIAMPolicyJSON(resource)
 	if err != nil {
 		return false, err
@@ -93,27 +93,44 @@ func (s *Store) RejectNewIAMMembers(resource string, isRoot bool, next authz.Pol
 		if err := json.Unmarshal(prevRaw, &pol); err != nil {
 			return false, fmt.Errorf("binding allowlist: previous policy: %w", err)
 		}
-		previous = policyMembers(pol)
+		prevByRole = policyMembersByRole(pol)
 	}
-	for member := range policyMembers(next) {
-		if _, exists := previous[member]; exists {
-			continue
+	for _, binding := range next.Bindings {
+		role := strings.TrimSpace(binding.Role)
+		prev := prevByRole[role]
+		for _, member := range binding.Members {
+			member = strings.TrimSpace(member)
+			if member == "" {
+				continue
+			}
+			if prev != nil {
+				if _, exists := prev[member]; exists {
+					continue
+				}
+			}
+			if _, permitted := allow[member]; permitted {
+				continue
+			}
+			return true, nil
 		}
-		if _, permitted := allow[member]; permitted {
-			continue
-		}
-		return true, nil
 	}
 	return false, nil
 }
 
-func policyMembers(pol authz.Policy) map[string]struct{} {
-	out := make(map[string]struct{})
+func policyMembersByRole(pol authz.Policy) map[string]map[string]struct{} {
+	out := make(map[string]map[string]struct{})
 	for _, binding := range pol.Bindings {
+		role := strings.TrimSpace(binding.Role)
+		if role == "" {
+			continue
+		}
+		if out[role] == nil {
+			out[role] = make(map[string]struct{})
+		}
 		for _, member := range binding.Members {
 			member = strings.TrimSpace(member)
 			if member != "" {
-				out[member] = struct{}{}
+				out[role][member] = struct{}{}
 			}
 		}
 	}

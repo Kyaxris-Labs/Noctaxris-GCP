@@ -103,11 +103,12 @@ func TestIdentityTenantCRUD(t *testing.T) {
 
 	allow := false
 	name := "Renamed"
-	patched, ok, err := st.PatchIdentityTenant(project, "tenant-a", &allow, &name)
-	if err != nil || !ok || patched.AllowPasswordSignup || patched.DisplayName != "Renamed" {
+	disabled := true
+	patched, ok, err := st.PatchIdentityTenant(project, "tenant-a", &allow, &name, &disabled)
+	if err != nil || !ok || patched.AllowPasswordSignup || !patched.DisabledUserSignup || patched.DisplayName != "Renamed" {
 		t.Fatalf("patch ok=%v err=%v got=%#v", ok, err, patched)
 	}
-	_, ok, err = st.PatchIdentityTenant(project, "missing", &allow, nil)
+	_, ok, err = st.PatchIdentityTenant(project, "missing", &allow, nil, nil)
 	if err != nil || ok {
 		t.Fatalf("patch missing ok=%v err=%v", ok, err)
 	}

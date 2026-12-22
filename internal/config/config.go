@@ -26,7 +26,8 @@ const (
 	EnvLogsInject = "NOCTAXRIS_GCP_LOGS_INJECT"
 	// EnvCloudHosts enables the second loopback TLS listener with googleapis SANs.
 	EnvCloudHosts = "NOCTAXRIS_GCP_CLOUD_HOSTS"
-	// EnvStripProduct replaces product branding on ops health paths, root SA display name, and lab CA subject.
+	// EnvStripProduct replaces product branding on ops health paths, root SA display name,
+	// lab CA subject, default CRM organization, and lab OIDC key id.
 	EnvStripProduct = "NOCTAXRIS_GCP_STRIP_PRODUCT"
 
 	DefaultCloudHostsListenAddr = "127.0.0.1:8443"
@@ -125,6 +126,11 @@ func getenv(key, fallback string) string {
 func envTruthy(key string) bool {
 	return strings.EqualFold(os.Getenv(key), "1") ||
 		strings.EqualFold(os.Getenv(key), "true")
+}
+
+// StripProductEnabled reports whether product branding is replaced with lab-generic values.
+func StripProductEnabled() bool {
+	return envTruthy(EnvStripProduct)
 }
 
 // ExampleRootCredentials reports whether sa and token match the shipped .env.example pair.

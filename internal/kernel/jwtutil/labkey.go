@@ -6,11 +6,29 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 )
 
 // LabOIDCKid is the stable key id published by the lab oidc-lab JWKS.
 const LabOIDCKid = "noctaxris-gcp-oidc-lab"
+
+// LabOIDCKidStrip is the lab-generic key id used when product branding is stripped.
+const LabOIDCKidStrip = "lab-oidc-key"
+
+// LabOIDCKidForStrip returns the kid for the requested branding mode.
+func LabOIDCKidForStrip(strip bool) string {
+	if strip {
+		return LabOIDCKidStrip
+	}
+	return LabOIDCKid
+}
+
+func labOIDCKid() string {
+	v := strings.TrimSpace(os.Getenv("NOCTAXRIS_GCP_STRIP_PRODUCT"))
+	return LabOIDCKidForStrip(strings.EqualFold(v, "1") || strings.EqualFold(v, "true"))
+}
 
 // labOIDCPrivateKeyPEM is a fixed in-process RSA key for lab OIDC / push tokens.
 const labOIDCPrivateKeyPEM = `-----BEGIN RSA PRIVATE KEY-----
@@ -76,7 +94,7 @@ func SignLabOIDCRS256(claims map[string]any) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("jwt: claims: %w", err)
 	}
-	return SignRS256(payload, key, LabOIDCKid)
+	return SignRS256(payload, key, labOIDCKid())
 }
 
 // MarshalLabOIDCJWKS returns JWKS JSON for the lab OIDC public key.
@@ -85,5 +103,5 @@ func MarshalLabOIDCJWKS() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return MarshalJWKS(&key.PublicKey, LabOIDCKid)
+	return MarshalJWKS(&key.PublicKey, labOIDCKid())
 }

@@ -162,6 +162,7 @@ func (s *Store) ensureDataColumns() error {
 		`ALTER TABLE run_services ADD COLUMN container_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE run_services ADD COLUMN nested_host TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE run_services ADD COLUMN nested_port INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE run_services ADD COLUMN invoker_iam_disabled INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE scheduler_jobs ADD COLUMN oidc_audience TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE scheduler_jobs ADD COLUMN next_run_time TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE cloud_tasks_queues ADD COLUMN rate_limits_json TEXT NOT NULL DEFAULT '{}'`,
@@ -263,7 +264,7 @@ func (s *Store) migrateProjectParent() error {
 	}
 	if _, err := s.db.Exec(
 		`UPDATE projects SET parent = ? WHERE parent = ''`,
-		DefaultOrganizationName,
+		ActiveOrganizationName(),
 	); err != nil {
 		return fmt.Errorf("backfill projects.parent: %w", err)
 	}
@@ -384,13 +385,13 @@ func (s *Store) EnsureRoot(projectID, rootSAEmail string, displayName ...string)
 
 	if _, err := tx.Exec(
 		`INSERT OR IGNORE INTO projects (id, display_name, state, created_at, parent) VALUES (?, ?, 'ACTIVE', ?, ?)`,
-		projectID, projectID, now, DefaultOrganizationName,
+		projectID, projectID, now, ActiveOrganizationName(),
 	); err != nil {
 		return fmt.Errorf("seed project: %w", err)
 	}
 	if _, err := tx.Exec(
 		`UPDATE projects SET parent = ? WHERE id = ?`,
-		DefaultOrganizationName, projectID,
+		ActiveOrganizationName(), projectID,
 	); err != nil {
 		return fmt.Errorf("seed project parent: %w", err)
 	}

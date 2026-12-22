@@ -26,7 +26,7 @@ func TestServerlessStoreDeepCRUD(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list: %v", list)
 	}
-	updated, ok, err := st.UpdateRunService(svcName, `{"containers":[{"image":"v2"}]}`, `{"ok":2}`, "")
+	updated, ok, err := st.UpdateRunService(svcName, `{"containers":[{"image":"v2"}]}`, `{"ok":2}`, "", nil)
 	if err != nil || !ok || updated.Generation < 2 {
 		t.Fatalf("update: %#v ok=%v err=%v", updated, ok, err)
 	}

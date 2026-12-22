@@ -160,6 +160,31 @@ func (s *Store) PutArRegistryManifest(m ArRegistryManifest) error {
 	return nil
 }
 
+// ListArRegistryTags lists non-digest manifest references (tags) for one image name.
+func (s *Store) ListArRegistryTags(name string) ([]string, error) {
+	rows, err := s.db.Query(
+		`SELECT DISTINCT reference FROM ar_registry_manifests
+		 WHERE name = ? AND lower(reference) NOT LIKE 'sha256:%'
+		 ORDER BY reference`,
+		name,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list ar registry tags: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var tag string
+		if err := rows.Scan(&tag); err != nil {
+			return nil, err
+		}
+		if tag != "" {
+			out = append(out, tag)
+		}
+	}
+	return out, rows.Err()
+}
+
 // GetArRegistryManifest loads by name+reference, or by digest when reference is a digest.
 func (s *Store) GetArRegistryManifest(name, reference string) (ArRegistryManifest, bool, error) {
 	var m ArRegistryManifest

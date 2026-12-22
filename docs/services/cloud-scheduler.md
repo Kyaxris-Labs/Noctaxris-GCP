@@ -37,7 +37,7 @@ Create, patch, `:run`, and `:resume` that name `oidcToken` or `oauthToken` `serv
 ## Emulator limits
 
 - HTTP `httpTarget.uri` must pass the HTTP egress gate (catcher on loopback `:4588` by default)
-- Lab catcher URIs (`http://127.0.0.1:4588/_noctaxris-gcp/http-catcher…`) are an unauthenticated lab sink. `:run` and the ticker record them in-process and do not send that request outbound. `GET /_noctaxris-gcp/http-catcher` stays public and returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is the minted bearer when the job names `oidcToken` or `oauthToken`, and is omitted when the job names no token.
+- Lab catcher URIs (`…/_noctaxris-gcp/http-catcher…` or `…/_lab/http-catcher…`) are an unauthenticated in-process lab sink. `:run` and the ticker record them in-process and do not send that request outbound, regardless of the URI host and port. `GET /_lab/http-catcher` stays public and returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}` (the branded path works too). `authorization` is the minted bearer when the job names `oidcToken` or `oauthToken`, and is omitted when the job names no token.
 - `oidcToken` dispatch is an RS256 lab OIDC token, not an access token from `generateAccessToken`. `oauthToken` dispatch is a registered lab access token. Both require actAs. Grant `roles/run.invoker` / project invoke when targeting Cloud Run `:invoke`
 - Cron ticker runs in-process for `* * * * *` and `*/N * * * *` only; other schedules rely on `:run` or stored `scheduleTime`
 - Pub/Sub publish on fire is best-effort; missing topics fail silently

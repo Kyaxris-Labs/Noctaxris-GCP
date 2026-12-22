@@ -51,6 +51,7 @@ registry catch-all.
 | `HEAD`/`GET` | `/v2/{name...}/blobs/{digest}` | blob bytes |
 | `PUT` | `/v2/{name...}/manifests/{reference}` | `201` plus `Docker-Content-Digest` |
 | `HEAD`/`GET` | `/v2/{name...}/manifests/{reference}` | tag or digest |
+| `GET` | `/v2/{name...}/tags/list` | `{"name":"…","tags":[...]}` |
 
 A manifest PUT upserts v1 package/version rows so `listPackages` /
 `listVersions` / `listFiles` show the digest. `files.list` `sizeBytes` is the
@@ -80,7 +81,7 @@ row; otherwise the default project is `noctaxris-gcp-local`.
 
 | Access | Permissions (OR) |
 |--------|------------------|
-| pull (`GET`/`HEAD` `/v2/`, manifests, blobs) | `artifactregistry.repositories.downloadArtifacts` or `artifactregistry.dockerimages.get` |
+| pull (`GET`/`HEAD` `/v2/`, manifests, blobs, tags list) | `artifactregistry.repositories.downloadArtifacts` or `artifactregistry.dockerimages.get` |
 | push (`POST` uploads, `PUT` blob/manifest) | `artifactregistry.repositories.uploadArtifacts` or `artifactregistry.dockerimages.create` |
 
 `GET /v2/` with a valid Bearer returns `200` on an empty registry (docker login

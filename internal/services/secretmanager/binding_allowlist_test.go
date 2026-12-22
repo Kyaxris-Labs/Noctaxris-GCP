@@ -86,7 +86,7 @@ func TestSecretBindingAllowlistAndOIDCPrincipal(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("new member status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	okBody := `{"policy":{"bindings":[{"role":"roles/secretmanager.secretAccessor","members":["serviceAccount:` + writer + `","serviceAccount:suite@example.com"]}]}}`
+	okBody := `{"policy":{"bindings":[{"role":"roles/iam.securityAdmin","members":["serviceAccount:` + writer + `"]},{"role":"roles/secretmanager.secretAccessor","members":["serviceAccount:suite@example.com"]}]}}`
 	okReq := httptest.NewRequest(http.MethodPost, "/v1/projects/"+project+"/secrets/payroll:setIamPolicy", bytes.NewReader([]byte(okBody)))
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, okReq)

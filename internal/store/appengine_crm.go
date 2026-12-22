@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/config"
 	"github.com/google/uuid"
 )
 
@@ -14,6 +15,38 @@ const DefaultOrganizationName = "organizations/noctaxris-gcp-org"
 
 // DefaultOrganizationID is the id segment of DefaultOrganizationName.
 const DefaultOrganizationID = "noctaxris-gcp-org"
+
+// LabOrganization constants replace product branding when StripProduct is enabled.
+const (
+	LabOrganizationName        = "organizations/lab-org"
+	LabOrganizationID          = "lab-org"
+	LabOrganizationDisplayName = "Lab Org"
+)
+
+// LabOrganizationName returns the seeded organization resource name for the
+// active branding mode.
+func ActiveOrganizationName() string {
+	if config.StripProductEnabled() {
+		return LabOrganizationName
+	}
+	return DefaultOrganizationName
+}
+
+// ActiveOrganizationID returns the seeded organization id for the active
+// branding mode.
+func ActiveOrganizationID() string {
+	if config.StripProductEnabled() {
+		return LabOrganizationID
+	}
+	return DefaultOrganizationID
+}
+
+func activeOrganizationDisplayName() string {
+	if config.StripProductEnabled() {
+		return LabOrganizationDisplayName
+	}
+	return "Noctaxris-GCP Lab Org"
+}
 
 const appEngineCRMSchema = `
 CREATE TABLE IF NOT EXISTS crm_organizations (
@@ -149,7 +182,7 @@ func (s *Store) EnsureLabOrganization() error {
 	_, err := s.db.Exec(
 		`INSERT OR IGNORE INTO crm_organizations (name, org_id, display_name, state, created_at, updated_at)
 		 VALUES (?, ?, ?, 'ACTIVE', ?, ?)`,
-		DefaultOrganizationName, DefaultOrganizationID, "Noctaxris-GCP Lab Org", now, now,
+		ActiveOrganizationName(), ActiveOrganizationID(), activeOrganizationDisplayName(), now, now,
 	)
 	return err
 }

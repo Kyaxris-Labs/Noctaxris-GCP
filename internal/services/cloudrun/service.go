@@ -53,6 +53,10 @@ func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("PATCH /v2/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.patchService))
 	mux.HandleFunc("DELETE /v2/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.deleteService))
 	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/services/{service}/revisions", s.wrap(principalFrom, s.listRevisions))
+	// Cloud Run v1 REST IAM paths used by gcloud (for example
+	// GET /v1/projects/{p}/locations/{l}/services/{s}:getIamPolicy).
+	mux.HandleFunc("GET /v1/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.getOrInvoke))
+	mux.HandleFunc("POST /v1/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.getOrInvoke))
 
 	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/jobs", s.wrap(principalFrom, s.listJobs))
 	mux.HandleFunc("POST /v2/projects/{project}/locations/{location}/jobs", s.wrap(principalFrom, s.createJob))
@@ -102,8 +106,12 @@ func (s *Service) requireAny(p authn.Principal, permission string, resources ...
 
 // requireInvoke allows the caller, or an allUsers binding, to hold run.routes.invoke
 // on the service or the project. An authenticated caller who lacks the permission
-// still succeeds when allUsers has it.
-func (s *Service) requireInvoke(p authn.Principal, name, project string) error {
+// still succeeds when allUsers has it. When invokerIamDisabled is set on the service,
+// invoke is allowed without a run.routes.invoke check.
+func (s *Service) requireInvoke(p authn.Principal, name, project string, invokerIamDisabled bool) error {
+	if invokerIamDisabled {
+		return nil
+	}
 	resources := []string{name, "projects/" + project}
 	hasP := p.Email != "" || p.IsRoot
 	ok, err := s.Authz.AllowPrincipalOrAllUsers(p.Email, p.IsRoot, hasP, "run.routes.invoke", resources...)
@@ -177,6 +185,29 @@ func runTemplateServiceAccountEmail(template map[string]any, project string) str
 	return email
 }
 
+const invokerIAMDisabledAnnotation = "run.googleapis.com/invoker-iam-disabled"
+
+func invokerIamDisabledFromService(body, template map[string]any) (value bool, set bool) {
+	if body != nil {
+		if v, ok := body["invokerIamDisabled"].(bool); ok {
+			return v, true
+		}
+	}
+	if template != nil {
+		meta, _ := template["metadata"].(map[string]any)
+		ann, _ := meta["annotations"].(map[string]any)
+		if raw, ok := ann[invokerIAMDisabledAnnotation]; ok {
+			switch v := raw.(type) {
+			case string:
+				return strings.EqualFold(strings.TrimSpace(v), "true"), true
+			case bool:
+				return v, true
+			}
+		}
+	}
+	return false, false
+}
+
 func (s *Service) createService(w http.ResponseWriter, r *http.Request, p authn.Principal) {
 	project := r.PathValue("project")
 	location := r.PathValue("location")
@@ -216,16 +247,18 @@ func (s *Service) createService(w http.ResponseWriter, r *http.Request, p authn.
 	}
 	name := serviceName(project, location, serviceID)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	invokerIAM, _ := invokerIamDisabledFromService(body, template)
 	svc := store.RunService{
-		Name:            name,
-		ProjectID:       project,
-		Location:        location,
-		ServiceID:       serviceID,
-		TemplateJSON:    string(tplRaw),
-		LabResponseBody: labBody,
-		TrafficJSON:     trafficJSON,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		Name:               name,
+		ProjectID:          project,
+		Location:           location,
+		ServiceID:          serviceID,
+		TemplateJSON:       string(tplRaw),
+		LabResponseBody:    labBody,
+		TrafficJSON:        trafficJSON,
+		InvokerIamDisabled: invokerIAM,
+		CreatedAt:          now,
+		UpdatedAt:          now,
 	}
 	created, err := s.Store.CreateRunService(svc)
 	if err != nil {
@@ -335,6 +368,10 @@ func (s *Service) patchService(w http.ResponseWriter, r *http.Request, p authn.P
 		trafficJSON = string(raw)
 	}
 	name := serviceName(project, location, id)
+	invokerPatch := (*bool)(nil)
+	if v, ok := invokerIamDisabledFromService(body, template); ok {
+		invokerPatch = &v
+	}
 	if tplRaw == "" && labBody == "" && trafficJSON != "" {
 		svc, ok, err := s.Store.SetRunServiceTraffic(name, trafficJSON)
 		if err != nil {
@@ -348,7 +385,7 @@ func (s *Service) patchService(w http.ResponseWriter, r *http.Request, p authn.P
 		writeDoneOperation(w, project, location, "update-"+id, toServiceJSON(svc))
 		return
 	}
-	svc, ok, err := s.Store.UpdateRunService(name, tplRaw, labBody, trafficJSON)
+	svc, ok, err := s.Store.UpdateRunService(name, tplRaw, labBody, trafficJSON, invokerPatch)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -646,11 +683,6 @@ func (s *Service) deleteJob(w http.ResponseWriter, r *http.Request, p authn.Prin
 
 func (s *Service) invoke(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, id string) {
 	name := serviceName(project, location, id)
-	// The caller or an allUsers binding may hold run.routes.invoke on the service or the project.
-	if err := s.requireInvoke(p, name, project); err != nil {
-		writeAuthzErr(w, err)
-		return
-	}
 	svc, ok, err := s.Store.GetRunService(name)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -658,6 +690,10 @@ func (s *Service) invoke(w http.ResponseWriter, r *http.Request, p authn.Princip
 	}
 	if !ok {
 		gcperrors.NotFound(w, "Service not found")
+		return
+	}
+	if err := s.requireInvoke(p, name, project, svc.InvokerIamDisabled); err != nil {
+		writeAuthzErr(w, err)
 		return
 	}
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -739,7 +775,7 @@ func toServiceJSON(svc store.RunService) map[string]any {
 		"state":   "CONDITION_SUCCEEDED",
 		"message": "lab service ready",
 	}
-	return map[string]any{
+	out := map[string]any{
 		"name":                  svc.Name,
 		"uid":                   svc.UID,
 		"generation":            strconv.FormatInt(svc.Generation, 10),
@@ -755,6 +791,10 @@ func toServiceJSON(svc store.RunService) map[string]any {
 		"conditions":            []map[string]any{ready},
 		"reconciling":           false,
 	}
+	if svc.InvokerIamDisabled {
+		out["invokerIamDisabled"] = true
+	}
+	return out
 }
 
 // writeDoneOperation returns a completed LRO so google_cloud_run_v2_service

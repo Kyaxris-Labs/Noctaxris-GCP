@@ -35,6 +35,33 @@ func TestBindingAllowlistRootOnly(t *testing.T) {
 	if err != nil || !reject {
 		t.Fatalf("reject=%v err=%v", reject, err)
 	}
+	const secret = "projects/noctaxris-gcp-local/secrets/payroll"
+	if err := st.PutIAMPolicyJSON(secret, authz.Policy{Bindings: []authz.Binding{
+		{Role: "projects/noctaxris-gcp-local/roles/rotation_live", Members: []string{"serviceAccount:clerk@example.com"}},
+		{Role: "roles/secretmanager.secretAccessor", Members: []string{"serviceAccount:job@example.com"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	reject, err = st.RejectNewIAMMembers(secret, false, authz.Policy{Bindings: []authz.Binding{
+		{Role: "projects/noctaxris-gcp-local/roles/rotation_live", Members: []string{"serviceAccount:clerk@example.com"}},
+		{Role: "roles/secretmanager.secretAccessor", Members: []string{
+			"serviceAccount:job@example.com",
+			"serviceAccount:clerk@example.com",
+		}},
+	}})
+	if err != nil || !reject {
+		t.Fatalf("self-grant on second binding reject=%v err=%v", reject, err)
+	}
+	reject, err = st.RejectNewIAMMembers(secret, false, authz.Policy{Bindings: []authz.Binding{
+		{Role: "projects/noctaxris-gcp-local/roles/rotation_live", Members: []string{"serviceAccount:clerk@example.com"}},
+		{Role: "roles/secretmanager.secretAccessor", Members: []string{
+			"serviceAccount:job@example.com",
+			"serviceAccount:suite@example.com",
+		}},
+	}})
+	if err != nil || reject {
+		t.Fatalf("allowlisted suite on accessor reject=%v err=%v", reject, err)
+	}
 }
 
 func postAllowlist(h http.Handler, token, body string) *httptest.ResponseRecorder {

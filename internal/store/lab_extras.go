@@ -26,8 +26,14 @@ CREATE TABLE IF NOT EXISTS identity_tenants (
   tenant_id TEXT NOT NULL,
   display_name TEXT NOT NULL DEFAULT '',
   allow_password_signup INTEGER NOT NULL DEFAULT 1,
+  disabled_user_signup INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   UNIQUE (project_id, tenant_id)
+);
+
+CREATE TABLE IF NOT EXISTS identity_platform_config (
+  project_id TEXT PRIMARY KEY,
+  disabled_user_signup INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS cb_worker_pools (
@@ -70,17 +76,22 @@ func (s *Store) migrateLabExtras() error {
 			return err
 		}
 	}
+	if _, err := s.db.Exec(`ALTER TABLE identity_tenants ADD COLUMN disabled_user_signup INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
+	}
 	return nil
 }
 
 // HMACKey is a Cloud Storage HMAC key metadata row.
 type HMACKey struct {
-	AccessID             string
-	ProjectID            string
-	ServiceAccountEmail  string
-	Secret               string
-	State                string
-	CreatedAt            string
+	AccessID            string
+	ProjectID           string
+	ServiceAccountEmail string
+	Secret              string
+	State               string
+	CreatedAt           string
 }
 
 func (s *Store) CreateHMACKey(projectID, saEmail string) (*HMACKey, error) {
@@ -192,6 +203,7 @@ type IdentityTenant struct {
 	TenantID            string
 	DisplayName         string
 	AllowPasswordSignup bool
+	DisabledUserSignup  bool
 	CreatedAt           string
 }
 
@@ -211,10 +223,14 @@ func (s *Store) CreateIdentityTenant(t IdentityTenant) (*IdentityTenant, bool, e
 	if !t.AllowPasswordSignup {
 		allow = 0
 	}
+	disabled := 0
+	if t.DisabledUserSignup {
+		disabled = 1
+	}
 	res, err := s.db.Exec(
-		`INSERT OR IGNORE INTO identity_tenants (name, project_id, tenant_id, display_name, allow_password_signup, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		t.Name, t.ProjectID, t.TenantID, t.DisplayName, allow, now,
+		`INSERT OR IGNORE INTO identity_tenants (name, project_id, tenant_id, display_name, allow_password_signup, disabled_user_signup, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		t.Name, t.ProjectID, t.TenantID, t.DisplayName, allow, disabled, now,
 	)
 	if err != nil {
 		return nil, false, err
@@ -231,12 +247,12 @@ func (s *Store) GetIdentityTenant(projectID, tenantID string) (*IdentityTenant, 
 		return nil, false, err
 	}
 	var t IdentityTenant
-	var allow int
+	var allow, disabled int
 	err := s.db.QueryRow(
-		`SELECT name, project_id, tenant_id, display_name, allow_password_signup, created_at
+		`SELECT name, project_id, tenant_id, display_name, allow_password_signup, disabled_user_signup, created_at
 		 FROM identity_tenants WHERE project_id = ? AND tenant_id = ?`,
 		projectID, tenantID,
-	).Scan(&t.Name, &t.ProjectID, &t.TenantID, &t.DisplayName, &allow, &t.CreatedAt)
+	).Scan(&t.Name, &t.ProjectID, &t.TenantID, &t.DisplayName, &allow, &disabled, &t.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -244,6 +260,7 @@ func (s *Store) GetIdentityTenant(projectID, tenantID string) (*IdentityTenant, 
 		return nil, false, err
 	}
 	t.AllowPasswordSignup = allow != 0
+	t.DisabledUserSignup = disabled != 0
 	return &t, true, nil
 }
 
@@ -252,7 +269,7 @@ func (s *Store) ListIdentityTenants(projectID string) ([]IdentityTenant, error) 
 		return nil, err
 	}
 	rows, err := s.db.Query(
-		`SELECT name, project_id, tenant_id, display_name, allow_password_signup, created_at
+		`SELECT name, project_id, tenant_id, display_name, allow_password_signup, disabled_user_signup, created_at
 		 FROM identity_tenants WHERE project_id = ? ORDER BY tenant_id`,
 		projectID,
 	)
@@ -263,17 +280,18 @@ func (s *Store) ListIdentityTenants(projectID string) ([]IdentityTenant, error) 
 	var out []IdentityTenant
 	for rows.Next() {
 		var t IdentityTenant
-		var allow int
-		if err := rows.Scan(&t.Name, &t.ProjectID, &t.TenantID, &t.DisplayName, &allow, &t.CreatedAt); err != nil {
+		var allow, disabled int
+		if err := rows.Scan(&t.Name, &t.ProjectID, &t.TenantID, &t.DisplayName, &allow, &disabled, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		t.AllowPasswordSignup = allow != 0
+		t.DisabledUserSignup = disabled != 0
 		out = append(out, t)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) PatchIdentityTenant(projectID, tenantID string, allow *bool, displayName *string) (*IdentityTenant, bool, error) {
+func (s *Store) PatchIdentityTenant(projectID, tenantID string, allow *bool, displayName *string, disabledUserSignup *bool) (*IdentityTenant, bool, error) {
 	t, ok, err := s.GetIdentityTenant(projectID, tenantID)
 	if err != nil || !ok {
 		return t, ok, err
@@ -284,18 +302,85 @@ func (s *Store) PatchIdentityTenant(projectID, tenantID string, allow *bool, dis
 	if displayName != nil {
 		t.DisplayName = *displayName
 	}
+	if disabledUserSignup != nil {
+		t.DisabledUserSignup = *disabledUserSignup
+	}
 	av := 0
 	if t.AllowPasswordSignup {
 		av = 1
 	}
+	dis := 0
+	if t.DisabledUserSignup {
+		dis = 1
+	}
 	_, err = s.db.Exec(
-		`UPDATE identity_tenants SET allow_password_signup = ?, display_name = ? WHERE name = ?`,
-		av, t.DisplayName, t.Name,
+		`UPDATE identity_tenants SET allow_password_signup = ?, disabled_user_signup = ?, display_name = ? WHERE name = ?`,
+		av, dis, t.DisplayName, t.Name,
 	)
 	if err != nil {
 		return nil, false, err
 	}
 	return t, true, nil
+}
+
+// IdentityPlatformConfig stores project-level Identity Platform client settings.
+type IdentityPlatformConfig struct {
+	ProjectID          string
+	DisabledUserSignup bool
+}
+
+func (s *Store) GetIdentityPlatformConfig(projectID string) (*IdentityPlatformConfig, bool, error) {
+	if err := s.migrateLabExtras(); err != nil {
+		return nil, false, err
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, false, fmt.Errorf("project required")
+	}
+	var disabled int
+	err := s.db.QueryRow(
+		`SELECT disabled_user_signup FROM identity_platform_config WHERE project_id = ?`, projectID,
+	).Scan(&disabled)
+	if err == sql.ErrNoRows {
+		return &IdentityPlatformConfig{ProjectID: projectID}, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &IdentityPlatformConfig{
+		ProjectID:          projectID,
+		DisabledUserSignup: disabled != 0,
+	}, true, nil
+}
+
+func (s *Store) UpsertIdentityPlatformConfig(projectID string, disabledUserSignup *bool) (*IdentityPlatformConfig, error) {
+	if err := s.migrateLabExtras(); err != nil {
+		return nil, err
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project required")
+	}
+	cfg, _, err := s.GetIdentityPlatformConfig(projectID)
+	if err != nil {
+		return nil, err
+	}
+	if disabledUserSignup != nil {
+		cfg.DisabledUserSignup = *disabledUserSignup
+	}
+	disabled := 0
+	if cfg.DisabledUserSignup {
+		disabled = 1
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO identity_platform_config (project_id, disabled_user_signup) VALUES (?, ?)
+		 ON CONFLICT(project_id) DO UPDATE SET disabled_user_signup = excluded.disabled_user_signup`,
+		projectID, disabled,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 // CbWorkerPool is a Cloud Build private pool.

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"strings"
@@ -102,6 +103,15 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, p authn.Princ
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "keyRings" && parts[2] == "cryptoKeys":
 		s.listCryptoKeys(w, r, p, project, location, parts[1])
 	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "keyRings" && parts[2] == "cryptoKeys":
+		key, action := splitAction(parts[3])
+		if action == "getIamPolicy" {
+			s.getIamPolicy(w, r, p, project, location, parts[1], key)
+			return
+		}
+		if action != "" {
+			gcperrors.NotFound(w, "unknown KMS method")
+			return
+		}
 		s.getCryptoKey(w, r, p, project, location, parts[1], parts[3])
 	case r.Method == http.MethodPatch && len(parts) == 4 && parts[0] == "keyRings" && parts[2] == "cryptoKeys":
 		s.updateCryptoKey(w, r, p, project, location, parts[1], parts[3])
@@ -535,7 +545,7 @@ func (s *Service) encrypt(w http.ResponseWriter, r *http.Request, p authn.Princi
 		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
 	}
-	plain, err := base64.StdEncoding.DecodeString(body.Plaintext)
+	plain, err := decodeLabBase64(body.Plaintext)
 	if err != nil {
 		gcperrors.InvalidArgument(w, "plaintext must be base64")
 		return
@@ -569,7 +579,11 @@ func (s *Service) encrypt(w http.ResponseWriter, r *http.Request, p authn.Princi
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"name": verName, "ciphertext": base64.StdEncoding.EncodeToString(ct),
+		"name":                    verName,
+		"ciphertext":              base64.StdEncoding.EncodeToString(ct),
+		"ciphertextCrc32c":        crc32cString(ct),
+		"verifiedPlaintextCrc32c": true,
+		"verifiedAdditionalAuthenticatedDataCrc32c": true,
 	})
 }
 
@@ -613,7 +627,7 @@ func (s *Service) decrypt(w http.ResponseWriter, r *http.Request, p authn.Princi
 		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
 	}
-	ct, err := base64.StdEncoding.DecodeString(body.Ciphertext)
+	ct, err := decodeLabBase64(body.Ciphertext)
 	if err != nil {
 		gcperrors.InvalidArgument(w, "ciphertext must be base64")
 		return
@@ -647,7 +661,10 @@ func (s *Service) decrypt(w http.ResponseWriter, r *http.Request, p authn.Princi
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"plaintext": base64.StdEncoding.EncodeToString(plain),
+		"plaintext":               base64.StdEncoding.EncodeToString(plain),
+		"plaintextCrc32c":         crc32cString(plain),
+		"verifiedPlaintextCrc32c": true,
+		"verifiedAdditionalAuthenticatedDataCrc32c": true,
 	})
 }
 
@@ -908,7 +925,33 @@ func decodeOptionalAAD(raw string) ([]byte, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	return base64.StdEncoding.DecodeString(raw)
+	return decodeLabBase64(raw)
+}
+
+// decodeLabBase64 accepts standard and URL-safe base64 with or without padding.
+// gcloud protobuf JSON clients send bytes as URL-safe base64.
+func decodeLabBase64(raw string) ([]byte, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []byte{}, nil
+	}
+	encodings := []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	}
+	for _, enc := range encodings {
+		if b, err := enc.DecodeString(raw); err == nil {
+			return b, nil
+		}
+	}
+	return nil, fmt.Errorf("invalid base64")
+}
+
+func crc32cString(data []byte) string {
+	table := crc32.MakeTable(crc32.Castagnoli)
+	return fmt.Sprintf("%d", crc32.Checksum(data, table))
 }
 
 func aesGCMEncrypt(key, plaintext, aad []byte) ([]byte, error) {

@@ -32,14 +32,17 @@ All settings use the `NOCTAXRIS_GCP_*` prefix.
 | `NOCTAXRIS_GCP_LOGS_INJECT` | empty (off) | Set to `1` or `true` to enable lab `POST /_noctaxris-gcp/lab/logs:inject` for non-CAL log planes (Bearer root). Default off returns `PERMISSION_DENIED`. See [services/logging.md](services/logging.md). |
 | `NOCTAXRIS_GCP_CLOUD_HOSTS` | unset / false | Second TLS listener with googleapis SANs (`cloudresourcemanager.googleapis.com`, `iam.googleapis.com`, `serviceusage.googleapis.com`, `storage.googleapis.com`, `compute.googleapis.com`, `logging.googleapis.com`, `iamcredentials.googleapis.com`, plus `oauth2.googleapis.com` / `www.googleapis.com`) |
 | `NOCTAXRIS_GCP_CLOUD_HOSTS_LISTEN` | `127.0.0.1:8443` when cloud hosts is on | Cloud-hosts TLS bind. Keep loopback unless `NOCTAXRIS_GCP_ALLOW_NONLOOPBACK_LISTEN=1` |
-| `NOCTAXRIS_GCP_STRIP_PRODUCT` | unset / false | Set to `1` or `true` to hide product branding on ops probes and lab TLS CA. Serves only `GET /_lab/health`, `/_lab/ready`, `/_lab/version` (same bodies as the product paths). Product `/_noctaxris-gcp/health|ready|version` are not registered. Root SA `displayName` becomes `Root` (default `Noctaxris-GCP root`). Lab CA subject becomes CN `Lab CA`, O `Lab` (default `Noctaxris-GCP Lab CA` / `Noctaxris-GCP`). Binary `healthcheck` probes `/_lab/ready` when set. Other `/_noctaxris-gcp/...` lab routes (catcher, oidc-lab, inject) are unchanged. |
+| `NOCTAXRIS_GCP_STRIP_PRODUCT` | unset / false | Set to `1` or `true` to hide product branding on ops probes, lab TLS CA, seeded organization, and lab OIDC key id. Serves only `GET /_lab/health`, `/_lab/ready`, `/_lab/version` (same bodies as the product paths). Product `/_noctaxris-gcp/health|ready|version` are not registered. Root SA `displayName` becomes `Root` (default `Noctaxris-GCP root`). Lab CA subject becomes CN `Lab CA`, O `Lab` (default `Noctaxris-GCP Lab CA` / `Noctaxris-GCP`). The seeded CRM organization becomes `organizations/lab-org` (id `lab-org`, display name `Lab Org`) and the default project parent follows it (default `organizations/noctaxris-gcp-org`). Lab OIDC JWTs and JWKS use `kid` `lab-oidc-key` (default `noctaxris-gcp-oidc-lab`). Binary `healthcheck` probes `/_lab/ready` when set. Public `/_lab/http-catcher` and `/_lab/oidc-lab/.well-known/...` aliases also exist alongside `/_noctaxris-gcp/...`; other `/_noctaxris-gcp/...` lab routes (inject, seed) are unchanged. |
 | `NOCTAXRIS_GCP_SCC_INJECT` | empty (off) | Set to `1` or `true` to enable lab `POST /_noctaxris-gcp/lab/securitycenter:injectFindings`. Default off returns PermissionDenied. |
 | `NOCTAXRIS_GCP_VPCSC_ENFORCE` | empty (off) | Set to `1` or `true` to deny cross-perimeter calls when a service perimeter restricts the API (dry-run `spec` included). Applies to GCS upload/copy, Pub/Sub publish, Cloud KMS decrypt, IAM Credentials mint/sign, and marketed create paths that call `RequireProjectAPIGates`. STS is not perimeter-restricted. Default off keeps Access Context Manager CRUD theatre only. See [services/access-context-manager.md](services/access-context-manager.md). |
 
 EnsureRoot also seeds lab organization `organizations/noctaxris-gcp-org` and sets
-the default project's parent to that organization. Folders CRUD lite attaches
-under that parent. A standalone project (`NOCTAXRIS_GCP_LAB_STANDALONE`) stores
-an empty parent, so organization IAM does not apply to it. See
+the default project's parent to that organization. With
+`NOCTAXRIS_GCP_STRIP_PRODUCT=1` the seeded organization is
+`organizations/lab-org` (id `lab-org`, display name `Lab Org`) and the default
+project parent follows it. Folders CRUD lite attaches under that parent. A
+standalone project (`NOCTAXRIS_GCP_LAB_STANDALONE`) stores an empty parent, so
+organization IAM does not apply to it. See
 [services/resourcemanager.md](services/resourcemanager.md).
 
 ## Compose

@@ -126,16 +126,18 @@ func (s *Service) knativeCreateService(w http.ResponseWriter, r *http.Request, p
 	trafficJSON := knativeBodyToTrafficJSON(body, "")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	name := serviceName(project, location, serviceID)
+	invokerIAM, _ := invokerIamDisabledFromService(nil, template)
 	created, err := s.Store.CreateRunService(store.RunService{
-		Name:            name,
-		ProjectID:       project,
-		Location:        location,
-		ServiceID:       serviceID,
-		TemplateJSON:    string(tplRaw),
-		LabResponseBody: labBody,
-		TrafficJSON:     trafficJSON,
-		CreatedAt:       now,
-		UpdatedAt:       now,
+		Name:               name,
+		ProjectID:          project,
+		Location:           location,
+		ServiceID:          serviceID,
+		TemplateJSON:       string(tplRaw),
+		LabResponseBody:    labBody,
+		TrafficJSON:        trafficJSON,
+		InvokerIamDisabled: invokerIAM,
+		CreatedAt:          now,
+		UpdatedAt:          now,
 	})
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -183,7 +185,11 @@ func (s *Service) knativeReplaceService(w http.ResponseWriter, r *http.Request, 
 	labBody := labResponseFromTemplate(template)
 	trafficJSON := knativeBodyToTrafficJSON(body, "")
 	name := serviceName(project, location, id)
-	svc, ok, err := s.Store.UpdateRunService(name, string(tplRaw), labBody, trafficJSON)
+	var invokerPatch *bool
+	if v, ok := invokerIamDisabledFromService(nil, template); ok {
+		invokerPatch = &v
+	}
+	svc, ok, err := s.Store.UpdateRunService(name, string(tplRaw), labBody, trafficJSON, invokerPatch)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -409,7 +415,7 @@ func toKnativeService(svc store.RunService) map[string]any {
 		"spec": map[string]any{
 			"template": map[string]any{
 				"metadata": map[string]any{
-					"annotations": map[string]any{},
+					"annotations": knativeTemplateAnnotations(svc.TemplateJSON),
 				},
 				"spec": tplSpec,
 			},
@@ -472,8 +478,10 @@ func toKnativeConfiguration(svc store.RunService) map[string]any {
 		},
 		"spec": map[string]any{
 			"template": map[string]any{
-				"metadata": map[string]any{},
-				"spec":     tplSpec,
+				"metadata": map[string]any{
+					"annotations": knativeTemplateAnnotations(svc.TemplateJSON),
+				},
+				"spec": tplSpec,
 			},
 		},
 		"status": map[string]any{
@@ -526,6 +534,22 @@ func knativeReadyConditions(ready bool) []map[string]any {
 		{"type": "ConfigurationsReady", "status": status},
 		{"type": "RoutesReady", "status": status},
 	}
+}
+
+func knativeTemplateAnnotations(templateJSON string) map[string]any {
+	out := map[string]any{}
+	var tpl map[string]any
+	if err := json.Unmarshal([]byte(templateJSON), &tpl); err != nil || tpl == nil {
+		return out
+	}
+	md, _ := tpl["metadata"].(map[string]any)
+	ann, _ := md["annotations"].(map[string]any)
+	for k, v := range ann {
+		if k != "" {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func knativePodSpecFromTemplateJSON(templateJSON string) map[string]any {
@@ -674,9 +698,15 @@ func knativeBodyToV2Template(body map[string]any) map[string]any {
 	if sa, _ := pod["serviceAccountName"].(string); sa != "" {
 		out["serviceAccount"] = sa
 	}
-	// Preserve lab theatre fields if callers put them on template metadata annotations or pod.
+	// Preserve template metadata annotations (for example the Invoker IAM
+	// disable annotation) so v2 GET and Knative/gcloud YAML export both see it.
 	if md, _ := template["metadata"].(map[string]any); md != nil {
-		if ann, _ := md["annotations"].(map[string]any); ann != nil {
+		if ann, _ := md["annotations"].(map[string]any); ann != nil && len(ann) > 0 {
+			copied := map[string]any{}
+			for k, v := range ann {
+				copied[k] = v
+			}
+			out["metadata"] = map[string]any{"annotations": copied}
 			if v, _ := ann["labResponseBody"].(string); v != "" {
 				out["labResponseBody"] = v
 			}

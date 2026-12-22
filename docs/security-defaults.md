@@ -77,15 +77,24 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   Minting a PUT signed URL requires `storage.objects.create` (GET requires
   `storage.objects.get`). Other APIs cannot be opened via `X-Goog-*` alone
   (see [services/gcs.md](services/gcs.md)).
+- Anonymous Cloud Storage JSON `GET`/`HEAD` requests on `/storage/v1/b/...` and
+  `/download/storage/v1/b/...` skip Bearer authentication but reach the GCS
+  handler, which evaluates bucket `allUsers` IAM and returns `401` unless the
+  public binding grants the requested permission. Writes and IAM edits still
+  require Bearer.
 - Pub/Sub push OIDC mints RS256 lab JWTs with the oidc-lab key (`alg=none`
-  rejected); see [services/pubsub.md](services/pubsub.md).
+  rejected; `kid` is `noctaxris-gcp-oidc-lab`, or `lab-oidc-key` with
+  `NOCTAXRIS_GCP_STRIP_PRODUCT=1`); see [services/pubsub.md](services/pubsub.md).
 - Public paths (Bearer skipped):
   - Ops probes: `/_noctaxris-gcp/health`, `/_noctaxris-gcp/ready`, `/_noctaxris-gcp/version` by default. With `NOCTAXRIS_GCP_STRIP_PRODUCT=1`, only `/_lab/health`, `/_lab/ready`, `/_lab/version` are public and registered; the product trio is absent (404)
-  - Lab HTTP catcher `POST`/`GET` `/_noctaxris-gcp/http-catcher` (and `POST` under
-    `/_noctaxris-gcp/http-catcher/…`); dump returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is omitted when the sender did not mint one
+  - Lab HTTP catcher `POST`/`GET` `/_noctaxris-gcp/http-catcher` and its strip
+    alias `/_lab/http-catcher` (plus `POST` under either prefix with a subpath); the
+    catcher path is accepted as a delivery destination on any host/port because it
+    is recorded in-process and never dialed. Dump returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is omitted when the sender did not mint one
   - STS `POST /v1/token` (WIF subject_token exchange)
   - SA OAuth JWT bearer grant `POST /token` and `POST /oauth2/token`
-  - OIDC lab discovery/JWKS `GET /_noctaxris-gcp/oidc-lab/.well-known/...` (no mint route)
+  - OIDC lab discovery/JWKS `GET /_noctaxris-gcp/oidc-lab/.well-known/...` and its
+    strip alias `/_lab/oidc-lab/.well-known/...` (no mint route)
   - Identity Toolkit client methods under `/identitytoolkit.googleapis.com/v1/accounts…`
     skip middleware Bearer (`idToken` self-lookup stays public). `accounts:lookup` with
     `email[]` / `localId[]` / phone / federated is denied without admin Bearer; see
@@ -95,8 +104,9 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
     (Bearer optional; GCS origin requires `storage.objects.get` via principal or
     `allUsers`. Control-plane CRUD stays Bearer-required)
   - Cloud Run nested browser proxy `ANY /run/{project}/{location}/{service}/…`
-    (Bearer optional; Invoker required via principal or `allUsers` before proxy;
-    served only while a nested container is recorded; `:invoke` stays Bearer + IAM).
+    (Bearer optional; Invoker required via principal or `allUsers` before proxy
+    unless the service has `invokerIamDisabled`, served only while a nested
+    container is recorded; `:invoke` stays Bearer + IAM).
     `Authorization` / `Proxy-Authorization` are stripped before proxy;
     see [services/cloud-run.md](services/cloud-run.md)
   - GCE metadata theatre `GET /computeMetadata/v1…` (`Metadata-Flavor: Google`
@@ -148,7 +158,8 @@ The pair shipped in `docker/.env.example` is refused when listen is non-loopback
   enough. The standalone project has no CRM parent, so organization IAM does
   not grant on it. Its service account is `roles/owner` on that project only.
   It cannot get the default project or call `setIamPolicy` on
-  `organizations/noctaxris-gcp-org`. Projects whose parent is the lab
+  `organizations/noctaxris-gcp-org` (or `organizations/lab-org` when
+  `NOCTAXRIS_GCP_STRIP_PRODUCT=1`). Projects whose parent is the lab
   organization still inherit organization IAM. The same flag registers
   `POST /_noctaxris-gcp/lab/iamBindingAllowlist` (root only, not public).
   A registered secret or crypto key accepts a new IAM member only from that

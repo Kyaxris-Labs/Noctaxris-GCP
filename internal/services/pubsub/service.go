@@ -343,6 +343,24 @@ func (s *Service) checkVPCSCPublish(ctx context.Context, topicProject string) er
 	return nil
 }
 
+func (s *Service) deliverPushBacklog(subscription string) {
+	if s.Store == nil {
+		return
+	}
+	sub, ok, err := s.Store.GetSubscription(subscription)
+	if err != nil || !ok || strings.TrimSpace(sub.PushEndpoint) == "" {
+		return
+	}
+	if err := httpegress.Validate(sub.PushEndpoint); err != nil {
+		return
+	}
+	msgs, err := s.Store.ListPendingPushMessages(subscription)
+	if err != nil || len(msgs) == 0 {
+		return
+	}
+	s.deliverPush(msgs)
+}
+
 func (s *Service) deliverPush(copies []store.PubSubMessage) {
 	for _, m := range copies {
 		sub, ok, err := s.Store.GetSubscription(m.Subscription)
@@ -540,11 +558,8 @@ func (s *Service) DeleteSubscription(ctx context.Context, req *pubsubpb.DeleteSu
 
 func (s *Service) UpdateSubscription(ctx context.Context, req *pubsubpb.UpdateSubscriptionRequest) (*pubsubpb.Subscription, error) {
 	name := req.GetSubscription().GetName()
-	projectID := projectFromResource(name)
-	if projectID == "" {
-		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
-	}
-	if err := s.require(ctx, "pubsub.subscriptions.update", projectResource(projectID)); err != nil {
+	projectID, err := s.requireExact(ctx, "pubsub.subscriptions.update", name, "subscriptions", "invalid subscription name")
+	if err != nil {
 		return nil, err
 	}
 	paths := req.GetUpdateMask().GetPaths()
@@ -612,13 +627,11 @@ func (s *Service) UpdateSubscription(ctx context.Context, req *pubsubpb.UpdateSu
 }
 
 func (s *Service) ModifyPushConfig(ctx context.Context, req *pubsubpb.ModifyPushConfigRequest) (*emptypb.Empty, error) {
-	projectID := projectFromResource(req.GetSubscription())
-	if projectID == "" {
-		return nil, gcperrors.GRPC(gcperrors.StatusInvalidArgument, "invalid subscription name")
-	}
-	if err := s.require(ctx, "pubsub.subscriptions.update", projectResource(projectID)); err != nil {
+	subName := req.GetSubscription()
+	if _, err := s.requireExact(ctx, "pubsub.subscriptions.update", subName, "subscriptions", "invalid subscription name"); err != nil {
 		return nil, err
 	}
+	projectID := projectFromResource(subName)
 	ep := ""
 	if req.GetPushConfig() != nil {
 		ep = req.GetPushConfig().GetPushEndpoint()
@@ -637,6 +650,7 @@ func (s *Service) ModifyPushConfig(ctx context.Context, req *pubsubpb.ModifyPush
 		}
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
+	s.deliverPushBacklog(req.GetSubscription())
 	return &emptypb.Empty{}, nil
 }
 

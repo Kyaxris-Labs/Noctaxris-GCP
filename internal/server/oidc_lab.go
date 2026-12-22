@@ -12,6 +12,9 @@ import (
 // OIDCLabPath is the lab OIDC issuer mount (discovery + JWKS only; no token mint).
 const OIDCLabPath = "/_noctaxris-gcp/oidc-lab"
 
+// OIDCLabAliasPath is the strip-product alias mount for the lab OIDC issuer.
+const OIDCLabAliasPath = "/_lab/oidc-lab"
+
 // LabOIDCKid is the stable key id published in JWKS.
 const LabOIDCKid = jwtutil.LabOIDCKid
 
@@ -27,10 +30,19 @@ func SignOIDCLabJWT(claims map[string]any) (string, error) {
 }
 
 func (s *Server) registerOIDCLab() {
-	discovery := OIDCLabPath + "/.well-known/openid-configuration"
-	jwks := OIDCLabPath + "/.well-known/jwks.json"
-	s.mux.HandleFunc("GET "+discovery, s.handleOIDCLabDiscovery)
-	s.mux.HandleFunc("GET "+jwks, s.handleOIDCLabJWKS)
+	for _, mount := range []string{OIDCLabPath, OIDCLabAliasPath} {
+		discovery := mount + "/.well-known/openid-configuration"
+		jwks := mount + "/.well-known/jwks.json"
+		s.mux.HandleFunc("GET "+discovery, s.handleOIDCLabDiscovery)
+		s.mux.HandleFunc("GET "+jwks, s.handleOIDCLabJWKS)
+	}
+}
+
+func oidcLabMountFromPath(path string) string {
+	if strings.HasPrefix(path, OIDCLabAliasPath+"/") {
+		return OIDCLabAliasPath
+	}
+	return OIDCLabPath
 }
 
 func oidcLabIssuerFromRequest(r *http.Request) string {
@@ -42,7 +54,7 @@ func oidcLabIssuerFromRequest(r *http.Request) string {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return scheme + "://" + host + OIDCLabPath
+	return scheme + "://" + host + oidcLabMountFromPath(r.URL.Path)
 }
 
 func (s *Server) handleOIDCLabDiscovery(w http.ResponseWriter, r *http.Request) {

@@ -28,9 +28,10 @@ type RunService struct {
 	// HTTP container backs the service (engine hostname and published host port).
 	ContainerID string
 	NestedHost  string
-	NestedPort  int
-	CreatedAt   string
-	UpdatedAt   string
+	NestedPort          int
+	InvokerIamDisabled  bool
+	CreatedAt           string
+	UpdatedAt           string
 }
 
 // RunRevision is a Cloud Run revision metadata row.
@@ -150,13 +151,17 @@ func (s *Store) CreateRunService(svc RunService) (created bool, err error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	invokerIAM := 0
+	if svc.InvokerIamDisabled {
+		invokerIAM = 1
+	}
 	res, err := tx.Exec(
 		`INSERT OR IGNORE INTO run_services
-		 (name, project_id, location, service_id, uid, generation, template_json, uri, latest_revision, lab_response_body, last_invoke_json, traffic_json, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 (name, project_id, location, service_id, uid, generation, template_json, uri, latest_revision, lab_response_body, last_invoke_json, traffic_json, invoker_iam_disabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		svc.Name, svc.ProjectID, svc.Location, svc.ServiceID, svc.UID, svc.Generation,
 		svc.TemplateJSON, svc.URI, svc.LatestRevision, svc.LabResponseBody, svc.LastInvokeJSON, svc.TrafficJSON,
-		svc.CreatedAt, svc.UpdatedAt,
+		invokerIAM, svc.CreatedAt, svc.UpdatedAt,
 	)
 	if err != nil {
 		return false, fmt.Errorf("create run service: %w", err)
@@ -183,15 +188,19 @@ func (s *Store) CreateRunService(svc RunService) (created bool, err error) {
 // GetRunService loads a service by name.
 func (s *Store) GetRunService(name string) (RunService, bool, error) {
 	var svc RunService
+	var invokerIAM int
 	err := s.db.QueryRow(
 		`SELECT name, project_id, location, service_id, uid, generation, template_json, uri, latest_revision,
-		        lab_response_body, last_invoke_json, traffic_json, container_id, nested_host, nested_port, created_at, updated_at
+		        lab_response_body, last_invoke_json, traffic_json, container_id, nested_host, nested_port, invoker_iam_disabled, created_at, updated_at
 		 FROM run_services WHERE name = ?`, name,
 	).Scan(
 		&svc.Name, &svc.ProjectID, &svc.Location, &svc.ServiceID, &svc.UID, &svc.Generation,
 		&svc.TemplateJSON, &svc.URI, &svc.LatestRevision, &svc.LabResponseBody, &svc.LastInvokeJSON,
-		&svc.TrafficJSON, &svc.ContainerID, &svc.NestedHost, &svc.NestedPort, &svc.CreatedAt, &svc.UpdatedAt,
+		&svc.TrafficJSON, &svc.ContainerID, &svc.NestedHost, &svc.NestedPort, &invokerIAM, &svc.CreatedAt, &svc.UpdatedAt,
 	)
+	if err == nil {
+		svc.InvokerIamDisabled = invokerIAM != 0
+	}
 	if err == sql.ErrNoRows {
 		return RunService{}, false, nil
 	}
@@ -205,7 +214,7 @@ func (s *Store) GetRunService(name string) (RunService, bool, error) {
 func (s *Store) ListRunServices(projectID, location string) ([]RunService, error) {
 	rows, err := s.db.Query(
 		`SELECT name, project_id, location, service_id, uid, generation, template_json, uri, latest_revision,
-		        lab_response_body, last_invoke_json, traffic_json, container_id, nested_host, nested_port, created_at, updated_at
+		        lab_response_body, last_invoke_json, traffic_json, container_id, nested_host, nested_port, invoker_iam_disabled, created_at, updated_at
 		 FROM run_services WHERE project_id = ? AND location = ? ORDER BY name`,
 		projectID, location,
 	)
@@ -216,20 +225,23 @@ func (s *Store) ListRunServices(projectID, location string) ([]RunService, error
 	var out []RunService
 	for rows.Next() {
 		var svc RunService
+		var invokerIAM int
 		if err := rows.Scan(
 			&svc.Name, &svc.ProjectID, &svc.Location, &svc.ServiceID, &svc.UID, &svc.Generation,
 			&svc.TemplateJSON, &svc.URI, &svc.LatestRevision, &svc.LabResponseBody, &svc.LastInvokeJSON,
-			&svc.TrafficJSON, &svc.ContainerID, &svc.NestedHost, &svc.NestedPort, &svc.CreatedAt, &svc.UpdatedAt,
+			&svc.TrafficJSON, &svc.ContainerID, &svc.NestedHost, &svc.NestedPort, &invokerIAM, &svc.CreatedAt, &svc.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
+		svc.InvokerIamDisabled = invokerIAM != 0
 		out = append(out, svc)
 	}
 	return out, rows.Err()
 }
 
 // UpdateRunService patches template/lab body/traffic and bumps generation with a new revision.
-func (s *Store) UpdateRunService(name, templateJSON, labResponseBody, trafficJSON string) (RunService, bool, error) {
+// When invokerIamDisabled is non-nil, the flag is updated to that value.
+func (s *Store) UpdateRunService(name, templateJSON, labResponseBody, trafficJSON string, invokerIamDisabled *bool) (RunService, bool, error) {
 	svc, ok, err := s.GetRunService(name)
 	if err != nil || !ok {
 		return RunService{}, ok, err
@@ -249,6 +261,9 @@ func (s *Store) UpdateRunService(name, templateJSON, labResponseBody, trafficJSO
 	} else {
 		svc.TrafficJSON = fmt.Sprintf(`[{"type":"TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST","percent":100,"revision":%q}]`, revName)
 	}
+	if invokerIamDisabled != nil {
+		svc.InvokerIamDisabled = *invokerIamDisabled
+	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -256,10 +271,14 @@ func (s *Store) UpdateRunService(name, templateJSON, labResponseBody, trafficJSO
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	invokerIAM := 0
+	if svc.InvokerIamDisabled {
+		invokerIAM = 1
+	}
 	if _, err := tx.Exec(
-		`UPDATE run_services SET generation = ?, template_json = ?, latest_revision = ?, lab_response_body = ?, traffic_json = ?, updated_at = ?
+		`UPDATE run_services SET generation = ?, template_json = ?, latest_revision = ?, lab_response_body = ?, traffic_json = ?, invoker_iam_disabled = ?, updated_at = ?
 		 WHERE name = ?`,
-		svc.Generation, svc.TemplateJSON, svc.LatestRevision, svc.LabResponseBody, svc.TrafficJSON, svc.UpdatedAt, name,
+		svc.Generation, svc.TemplateJSON, svc.LatestRevision, svc.LabResponseBody, svc.TrafficJSON, invokerIAM, svc.UpdatedAt, name,
 	); err != nil {
 		return RunService{}, false, fmt.Errorf("update run service: %w", err)
 	}

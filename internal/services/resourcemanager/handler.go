@@ -181,7 +181,7 @@ func (h *Handler) handleProjectsCollectionPost(w http.ResponseWriter, r *http.Re
 }
 
 func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request) {
-	parent := store.DefaultOrganizationName
+	parent := store.ActiveOrganizationName()
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
 		gcperrors.InvalidArgument(w, "unable to read body")
@@ -332,6 +332,18 @@ func (h *Handler) handleProjectV1Post(w http.ResponseWriter, r *http.Request) {
 		gcperrors.InvalidArgument(w, "expected projects/{project}:getAncestry or :exportAssets")
 		return
 	}
+	resource := "projects/" + projectID
+	switch action {
+	case "getIamPolicy":
+		h.getIamPolicy(w, r, resource)
+		return
+	case "setIamPolicy":
+		h.setIamPolicy(w, r, resource)
+		return
+	case "testIamPermissions":
+		h.testIamPermissions(w, r, resource)
+		return
+	}
 	if action == "exportAssets" {
 		p, ok := h.principal(r)
 		if !ok {
@@ -345,7 +357,6 @@ func (h *Handler) handleProjectV1Post(w http.ResponseWriter, r *http.Request) {
 		gcperrors.InvalidArgument(w, "unknown v1 project method")
 		return
 	}
-	resource := "projects/" + projectID
 	if _, ok := h.require(w, r, "resourcemanager.projects.get", resource); !ok {
 		return
 	}

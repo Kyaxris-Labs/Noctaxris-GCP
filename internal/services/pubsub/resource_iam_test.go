@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -88,6 +89,16 @@ func publishREST(mux *http.ServeMux, topicID string) int {
 	req := httptest.NewRequest(http.MethodPost,
 		"/v1/projects/"+resourceIAMProject+"/topics/"+topicID+":publish",
 		strings.NewReader(`{"messages":[{"data":"YQ=="}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec.Code
+}
+
+func patchSubscriptionREST(mux *http.ServeMux, subID string) int {
+	req := httptest.NewRequest(http.MethodPatch,
+		"/v1/projects/"+resourceIAMProject+"/subscriptions/"+subID,
+		strings.NewReader(`{"ackDeadlineSeconds":30}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -193,6 +204,34 @@ func TestPublishAndConsumeResourceIAM(t *testing.T) {
 		wantGRPCCode(t, pullGRPC(svc, "s1"), codes.OK, "gRPC consume s1")
 		wantGRPCCode(t, pullGRPC(svc, "s2"), codes.OK, "gRPC consume s2")
 		wantGRPCCode(t, pullGRPC(svc, "missing"), codes.NotFound, "gRPC consume missing subscription")
+	})
+
+	t.Run("subscription update binding", func(t *testing.T) {
+		const updater = "updater@example.com"
+		st, mux, svc := openResourceIAM(t, updater)
+		mustTopic(t, st, "a")
+		mustSubscription(t, st, "s1", "a")
+		mustSubscription(t, st, "s2", "a")
+		bindRole(t, st, "projects/"+resourceIAMProject+"/subscriptions/s1", "roles/pubsub.editor", updater)
+
+		wantHTTP(t, patchSubscriptionREST(mux, "s1"), http.StatusOK, "REST update s1")
+		wantHTTP(t, patchSubscriptionREST(mux, "s2"), http.StatusForbidden, "REST update s2")
+		_, err := svc.UpdateSubscription(context.Background(), &pubsubpb.UpdateSubscriptionRequest{
+			Subscription: &pubsubpb.Subscription{
+				Name:               "projects/" + resourceIAMProject + "/subscriptions/s1",
+				AckDeadlineSeconds: 30,
+			},
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"ack_deadline_seconds"}},
+		})
+		wantGRPCCode(t, err, codes.OK, "gRPC update s1")
+		_, err = svc.UpdateSubscription(context.Background(), &pubsubpb.UpdateSubscriptionRequest{
+			Subscription: &pubsubpb.Subscription{
+				Name:               "projects/" + resourceIAMProject + "/subscriptions/s2",
+				AckDeadlineSeconds: 30,
+			},
+			UpdateMask: &fieldmaskpb.FieldMask{Paths: []string{"ack_deadline_seconds"}},
+		})
+		wantGRPCCode(t, err, codes.PermissionDenied, "gRPC update s2")
 	})
 
 	t.Run("no binding", func(t *testing.T) {

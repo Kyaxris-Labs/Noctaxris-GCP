@@ -171,7 +171,7 @@ func (s *Store) CreateProject(p Project) (Project, bool, error) {
 	// empty parent through its own insert and does not call CreateProject.
 	p.Parent = strings.TrimSpace(p.Parent)
 	if p.Parent == "" {
-		p.Parent = DefaultOrganizationName
+		p.Parent = ActiveOrganizationName()
 	}
 	if p.CreatedAt == "" {
 		p.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)

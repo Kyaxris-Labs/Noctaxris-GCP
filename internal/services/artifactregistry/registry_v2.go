@@ -28,7 +28,7 @@ type registryUpload struct {
 
 type registryV2Op struct {
 	name string
-	kind string // uploads-start, uploads-put, blob, manifest
+	kind string // uploads-start, uploads-put, blob, manifest, tags-list
 	id   string
 }
 
@@ -52,7 +52,8 @@ func IsRegistryV2Path(path string) bool {
 	if !strings.HasPrefix(path, "/v2/") {
 		return false
 	}
-	return strings.Contains(path, "/blobs/") || strings.Contains(path, "/manifests/")
+	return strings.Contains(path, "/blobs/") || strings.Contains(path, "/manifests/") ||
+		strings.HasSuffix(path, "/tags/list")
 }
 
 func (s *Service) mountRegistryV2(mux *http.ServeMux, principalFrom principalFunc) {
@@ -113,9 +114,29 @@ func (s *Service) registryV2Read(w http.ResponseWriter, r *http.Request, p authn
 		s.registryGetBlob(w, p, op.name, op.id, head)
 	case "manifest":
 		s.registryGetManifest(w, p, op.name, op.id, head)
+	case "tags-list":
+		s.registryListTags(w, p, op.name)
 	default:
 		writeRegistryError(w, http.StatusNotFound, "UNSUPPORTED", "unknown registry method")
 	}
+}
+
+func (s *Service) registryListTags(w http.ResponseWriter, p authn.Principal, name string) {
+	if err := s.requireRegistry(p, name, false); err != nil {
+		writeRegistryAuthz(w, err)
+		return
+	}
+	tags, err := s.Store.ListArRegistryTags(name)
+	if err != nil {
+		writeRegistryError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
+		return
+	}
+	if tags == nil {
+		tags = []string{}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"name": name, "tags": tags})
 }
 
 func (s *Service) registryV2Post(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -409,6 +430,14 @@ func parseRegistryV2Rest(rest string) (registryV2Op, bool) {
 		if name != "" && id != "" && !strings.HasPrefix(id, "uploads") {
 			return registryV2Op{name: name, kind: "blob", id: id}, true
 		}
+	}
+	if strings.HasSuffix(rest, "/tags/list") {
+		name := strings.TrimSuffix(rest, "/tags/list")
+		name = strings.Trim(name, "/")
+		if name == "" || strings.HasSuffix(name, "/tags") || strings.Contains(name, "/manifests/") {
+			return registryV2Op{}, false
+		}
+		return registryV2Op{name: name, kind: "tags-list"}, true
 	}
 	const manifestsInfix = "/manifests/"
 	if i := strings.LastIndex(rest, manifestsInfix); i >= 0 {

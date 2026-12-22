@@ -119,10 +119,11 @@ func (s *Server) registerREST() {
 	s.mux.HandleFunc(healthPath, s.handleHealth)
 	s.mux.HandleFunc(readyPath, s.handleReady)
 	s.mux.HandleFunc(versionPath, s.handleVersion)
-	catcher := httpegress.LabHTTPCatcherPath
-	s.mux.HandleFunc("GET "+catcher, s.handleHTTPCatcherDump)
-	s.mux.HandleFunc("POST "+catcher, s.handleHTTPCatcherAccept)
-	s.mux.HandleFunc("POST "+catcher+"/{rest...}", s.handleHTTPCatcherAccept)
+	for _, catcher := range []string{httpegress.LabHTTPCatcherPath, httpegress.LabHTTPCatcherAliasPath} {
+		s.mux.HandleFunc("GET "+catcher, s.handleHTTPCatcherDump)
+		s.mux.HandleFunc("POST "+catcher, s.handleHTTPCatcherAccept)
+		s.mux.HandleFunc("POST "+catcher+"/{rest...}", s.handleHTTPCatcherAccept)
+	}
 	s.registerLabForensics()
 	s.registerStandaloneProject()
 }
@@ -226,6 +227,14 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
+		// Anonymous Cloud Storage JSON reads reach the GCS handler, which applies
+		// the bucket's allUsers bindings via EvaluateAllUsersAny and returns 401
+		// when no public permission exists.
+		if isAnonymousStorageRead(r) {
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+
 		p, err := s.authn.AuthenticateRequest(r)
 		if err != nil {
 			if errors.Is(err, authn.ErrUnauthenticated) {
@@ -250,6 +259,21 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mux.ServeHTTP(w, r)
+}
+
+// isAnonymousStorageRead reports bearerless GET/HEAD requests on the Cloud
+// Storage JSON planes. The GCS handler evaluates allUsers IAM and fails closed
+// with 401 when the bucket grants no public permission.
+func isAnonymousStorageRead(r *http.Request) bool {
+	if r.Header.Get("Authorization") != "" {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	path := r.URL.Path
+	return strings.HasPrefix(path, "/storage/v1/b/") ||
+		strings.HasPrefix(path, "/download/storage/v1/b/")
 }
 
 // ListenAndServeContext serves until ctx is cancelled, then drains with a timeout.
