@@ -6,11 +6,11 @@ with honest emulator limits on each page.
 | Service | Status | Doc | Protocol |
 |---------|--------|-----|----------|
 | Cloud Resource Manager | lab | [resourcemanager.md](resourcemanager.md) | REST v3 projects (including lab-lite create and an optional standalone project seed), org seed, folders, tag keys/bindings lite |
-| IAM | lab | [iam.md](iam.md) | REST v1 service accounts/keys (RSA PKCS#8 CreateKey), OAuth JWT bearer `/token` + `/oauth2/token`, WIF pool/provider + STS `/v1/token` (STS unrestricted under VPC-SC), TokenCreator mint/sign (Admin/securityAdmin do not impersonate); custom `stage=DISABLED` grants nothing; optional VPC-SC on Credentials |
+| IAM | lab | [iam.md](iam.md) | REST v1 service accounts/keys (RSA PKCS#8 CreateKey), OAuth JWT bearer `/token` + `/oauth2/token`, WIF pool/provider + STS `/v1/token` (STS unrestricted under VPC-SC), TokenCreator mint/sign (Admin/securityAdmin do not impersonate); custom `stage=DISABLED` grants nothing; lab IAM binding allowlist; optional VPC-SC on Credentials |
 | Service Usage | lab | [serviceusage.md](serviceusage.md) | REST v1 enable / disable / list / batchEnable; DISABLED gates marketed create paths (with optional VPC-SC via RequireProjectAPIGates) |
 | Organization Policy | lab | [orgpolicy.md](orgpolicy.md) | REST v2 policies get/set/list; boolean constraints theatre (SA keys + GCS public IAM) |
-| Cloud Storage | lab | [gcs.md](gcs.md) | JSON API v1 + V4 HMAC signed URL (GET get / PUT create) + XML HMAC; `allUsers` anonymous get; compose create+get; bucket `retentionPolicy` (`STORAGE_EMULATOR_HOST`) |
-| Pub/Sub | lab | [pubsub.md](pubsub.md) | gRPC + REST topics/subscriptions/snapshots; dead-letter + exactly-once; push `oidcToken` RS256 lab JWT (`alg=none` rejected; `PUBSUB_EMULATOR_HOST`) |
+| Cloud Storage | lab | [gcs.md](gcs.md) | JSON API v1 + JSON/XML `versions=true` generation listing + millisecond RFC 3339 timestamps; V4 HMAC signed URL (GET get / PUT create) + XML HMAC; `allUsers` anonymous get; compose create+get; bucket `retentionPolicy` (`STORAGE_EMULATOR_HOST`) |
+| Pub/Sub | lab | [pubsub.md](pubsub.md) | gRPC + REST topics/subscriptions/snapshots; resource-scoped publish/consume/update IAM; dead-letter + exactly-once; push `oidcToken` RS256 lab JWT (`alg=none` rejected; `PUBSUB_EMULATOR_HOST`); push backlog redelivery on repoint |
 | Secret Manager | lab | [secret-manager.md](secret-manager.md) | REST + gRPC; rotation config + lab `:rotateSecret` |
 | Firestore | lab | [firestore.md](firestore.md) | gRPC Firestore v1 (BatchGet/Commit/BatchWrite path project bind) plus REST owner access for `users/{uid}` (`FIRESTORE_EMULATOR_HOST`) |
 | Cloud KMS | lab | [kms.md](kms.md) | REST v1 symmetric + RSA_SIGN_PSS sign/verify; optional VPC-SC on `:decrypt` |
@@ -18,17 +18,17 @@ with honest emulator limits on each page.
 | Cloud Audit Logs | lab (theatre) | [cloud-audit-logs.md](cloud-audit-logs.md) | Env-gated inject + lab clock/BulkSeed; listable `protoPayload` lite via Logging `entries:list` |
 | Security Command Center | lab | [security-command-center.md](security-command-center.md) | Sources/findings CRUD lite; lab InjectFindings (`NOCTAXRIS_GCP_SCC_INJECT`) |
 | Cloud Asset Inventory | lab (theatre) | [cloud-asset-inventory.md](cloud-asset-inventory.md) | searchAllResources / listAssets / exportAssets lite over store resources; feeds + history |
-| Cloud Run | lab | [cloud-run.md](cloud-run.md) | REST Admin API v2 services/jobs, traffic, IAM, `:invoke`; nested `/run/` proxy with Invoker (principal or `allUsers`); Binary Authorization `ENFORCED` ATTESTATION+noteName; IMDS metadata |
+| Cloud Run | lab | [cloud-run.md](cloud-run.md) | REST Admin API v2 services/jobs, traffic, IAM, `:invoke`; `invokerIamDisabled` from body or template annotation; nested `/run/` proxy with Invoker (principal or `allUsers`); Binary Authorization `ENFORCED` ATTESTATION+noteName; IMDS metadata |
 | Container Analysis | lab | [container-analysis.md](container-analysis.md) | REST v1 occurrences list/create/get, filter + pagination, vulnerabilitySummary; BinAuth `ENFORCED` requires ATTESTATION + noteName + exact URI |
 | Cloud Functions | lab | [cloud-functions.md](cloud-functions.md) | REST Functions v2, upload/download URL + source accept, IAM, `:invoke` stub |
-| Cloud Scheduler | lab | [cloud-scheduler.md](cloud-scheduler.md) | REST v1 jobs, 5-field cron next-run, pause/resume, OIDC audience |
+| Cloud Scheduler | lab | [cloud-scheduler.md](cloud-scheduler.md) | REST v1 jobs, 5-field cron next-run, pause/resume, OIDC/OAuth token config; catcher records minted `Authorization` |
 | Cloud Tasks | lab | [cloud-tasks.md](cloud-tasks.md) | REST v2 queues/tasks, rate limits, retry, App Engine fields, `:run` |
 | BigQuery | lab | [bigquery.md](bigquery.md) | REST v2 datasets/tables, insertAll, tabledata.list, jobs.query (GROUP BY / UNION / INFORMATION_SCHEMA) |
-| Firebase Auth | lab | [firebase-auth.md](firebase-auth.md) | Identity Toolkit REST, OOB reset, claims, verifyIdToken, `user:{uid}` Bearer namespace, v2 tenants (`firebase.tenant` / `tenantId`) |
+| Firebase Auth | lab | [firebase-auth.md](firebase-auth.md) | Identity Toolkit REST, OOB reset, claims, verifyIdToken, `user:{uid}` Bearer namespace, project `disabledUserSignup`, v2 tenants (`disabled_user_signup`, `firebase.tenant` / `tenantId`) |
 | Cloud Monitoring | lab | [monitoring.md](monitoring.md) | REST v3 descriptors, time series, alertPolicies theatre |
 | Cloud Datastore | lab | [datastore.md](datastore.md) | gRPC Datastore v1 (`DATASTORE_EMULATOR_HOST`) |
 | Eventarc | lab | [eventarc.md](eventarc.md) | REST v1 triggers/channels; Pub/Sub and GCS delivery + retry |
-| Artifact Registry | lab | [artifact-registry.md](artifact-registry.md) | REST v1 repos/packages/versions (repo-then-project IAM) plus Docker Registry HTTP API V2 on `:4588` (in-process blobs) |
+| Artifact Registry | lab | [artifact-registry.md](artifact-registry.md) | REST v1 repos/packages/versions (repo-then-project IAM) plus Docker Registry HTTP API V2 on `:4588` (in-process blobs, repository `tags/list`) |
 | Cloud Build | lab | [cloud-build.md](cloud-build.md) | REST v1 createBuild/retry/:run actAs + nested step execution (build SA `CLOUDSDK_AUTH_ACCESS_TOKEN`, ExtraHosts when inject is on) + buffered `/logs` + `availableSecrets`/`secretEnv` + triggers CRUD lite + worker pools (`NO_PUBLIC_EGRESS` via httpegress: WAN deny, `:4588` and `host.docker.internal:4588` allow) |
 | Workflows | lab | [workflows.md](workflows.md) | REST v1 workflows CRUD + executions SUCCEEDED theatre |
 | Cloud Spanner | lab | [spanner.md](spanner.md) | REST v1 instances/databases; session commit insert + ExecuteSql/Read rows |

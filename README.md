@@ -113,7 +113,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>IAM</td>
-      <td>Service accounts/keys; WIF pool/provider CRUD + PATCH <code>oidc.allowedAudiences</code>; STS <code>POST /v1/token</code> (theatre default; opt-in RS256 verify + lab <code>oidc-lab</code> issuer; STS unrestricted under VPC-SC); TokenCreator <code>generateAccessToken</code> / <code>signBlob</code> / <code>signJwt</code> (including <code>iamcredentials.googleapis.com</code> alias; optional VPC-SC); <code>request.time</code> CEL on lab clock; project custom roles CRUD + <code>:undelete</code>; allow-policy Evaluate + <code>testIamPermissions</code>; optional Org Policy deny on key create.</td>
+      <td>Service accounts/keys; WIF pool/provider CRUD + PATCH <code>oidc.allowedAudiences</code>; STS <code>POST /v1/token</code> (theatre default; opt-in RS256 verify + lab <code>oidc-lab</code> issuer; STS unrestricted under VPC-SC); TokenCreator <code>generateAccessToken</code> / <code>signBlob</code> / <code>signJwt</code> (including <code>iamcredentials.googleapis.com</code> alias; optional VPC-SC); <code>request.time</code> CEL on lab clock; project custom roles CRUD + <code>:undelete</code>; allow-policy Evaluate + <code>testIamPermissions</code>; lab IAM binding allowlist; optional Org Policy deny on key create.</td>
       <td>Third-party OIDC issuers outside lab <code>oidc-lab</code> + egress-gated JWKS; org custom roles; PKCS#1 signBlob.</td>
     </tr>
     <tr>
@@ -140,12 +140,12 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     <tr>
       <td rowspan="10" align="center" valign="middle">Data</td>
       <td>Cloud Storage</td>
-      <td>JSON API v1 objects/buckets; bucket IAM; V4 HMAC signed URL; XML HMAC List/Get/Put + <code>hmacKeys</code> CRUD; <code>retentionPolicy</code> fail-closed delete/overwrite.</td>
+      <td>JSON API v1 objects/buckets (including JSON <code>versions=true</code> generation listing and millisecond RFC 3339 timestamps); bucket IAM with anonymous <code>allUsers</code> JSON access; V4 HMAC signed URL; XML HMAC List/Get/Put + <code>hmacKeys</code> CRUD; <code>retentionPolicy</code> fail-closed delete/overwrite.</td>
       <td>Object ACLs; soft delete / lifecycle enforce; RSA GOOG4 signed URLs via signBlob.</td>
     </tr>
     <tr>
       <td>Pub/Sub</td>
-      <td>gRPC + REST topics/subscriptions/snapshots; dead-letter + exactly-once flag; push <code>oidcToken</code> Bearer JWT; SSRF-gated push.</td>
+      <td>gRPC + REST topics/subscriptions/snapshots; resource-scoped publish/consume/update IAM; dead-letter + exactly-once flag; push <code>oidcToken</code> Bearer JWT; push backlog redelivery on endpoint repoint; SSRF-gated push.</td>
       <td>Ordering keys; schemas; snapshot backlog retention / seek.</td>
     </tr>
     <tr>
@@ -222,7 +222,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>Cloud Run</td>
-      <td>Admin API v2 services/jobs, traffic, IAM, <code>:invoke</code> status/delay; nested long-lived HTTP (lab bridge + <code>/run/</code> proxy) when the template has ports/command/args; Binary Authorization admit; IMDS metadata; nested DinD on by default in Compose.</td>
+      <td>Admin API v2 services/jobs, traffic, IAM, <code>:invoke</code> status/delay; <code>invokerIamDisabled</code> from body or template annotation; nested long-lived HTTP (lab bridge + <code>/run/</code> proxy) when the template has ports/command/args; Binary Authorization admit; IMDS metadata; nested DinD on by default in Compose.</td>
       <td>Scale-to-zero, readiness probes, revision traffic split; traffic percent enforce beyond metadata.</td>
     </tr>
     <tr>
@@ -232,7 +232,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>Cloud Scheduler</td>
-      <td>Jobs, 5-field cron next-run, pause/resume, OIDC audience; SSRF-gated httpTarget.</td>
+      <td>Jobs, 5-field cron next-run, pause/resume, OIDC/OAuth token config; catcher records minted <code>Authorization</code>; SSRF-gated httpTarget.</td>
       <td>Full cron calendar depth; App Engine routing fidelity.</td>
     </tr>
     <tr>
@@ -242,7 +242,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>Cloud Build</td>
-      <td>createBuild nested step execution when the engine is configured (build SA <code>CLOUDSDK_AUTH_ACCESS_TOKEN</code>; ExtraHosts <code>host.docker.internal:host-gateway</code> when <code>NOCTAXRIS_GCP_INJECT_HOST_GATEWAY=1</code>, Compose default); named <code>serviceAccount</code> requires <code>iam.serviceAccounts.actAs</code>; missing engine stays WORKING (never SUCCESS); private pools require <code>cloudbuild.workerpools.use</code> on the host project; <code>NO_PUBLIC_EGRESS</code> via httpegress (WAN deny, in-emulator GCS and <code>host.docker.internal:4588</code> allow); shared regional triggers mux with Eventarc.</td>
+      <td>createBuild nested step execution when the engine is configured (build SA <code>CLOUDSDK_AUTH_ACCESS_TOKEN</code>; ExtraHosts <code>host.docker.internal:host-gateway</code> when <code>NOCTAXRIS_GCP_INJECT_HOST_GATEWAY=1</code>, Compose default); <code>availableSecrets</code>/<code>secretEnv</code> resolution as the build identity; named <code>serviceAccount</code> requires <code>iam.serviceAccounts.actAs</code>; missing engine stays WORKING (never SUCCESS); private pools require <code>cloudbuild.workerpools.use</code> on the host project; <code>NO_PUBLIC_EGRESS</code> via httpegress (WAN deny, in-emulator GCS and <code>host.docker.internal:4588</code> allow); shared regional triggers mux with Eventarc.</td>
       <td>SCM webhooks; SLSA/attestations; approvals; live log streaming.</td>
     </tr>
     <tr>
@@ -253,7 +253,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     <tr>
       <td rowspan="1" align="center" valign="middle">Registry</td>
       <td>Artifact Registry</td>
-      <td>REST v1 repos/packages/versions; Docker Registry HTTP API V2 on <code>:4588</code> (SQLite blobs, no host <code>docker.sock</code>).</td>
+      <td>REST v1 repos/packages/versions; Docker Registry HTTP API V2 on <code>:4588</code> (SQLite blobs, no host <code>docker.sock</code>), including repository <code>tags/list</code>.</td>
       <td>Vulnerability scanning; garbage collection; chunked <code>PATCH</code> uploads.</td>
     </tr>
     <tr>
@@ -301,7 +301,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>Firebase Auth</td>
-      <td>Identity Toolkit REST, OOB reset, claims, verifyIdToken, v2 tenants (<code>admin-restricted-operation</code> on locked sign-up).</td>
+      <td>Identity Toolkit REST, OOB reset, claims, verifyIdToken, project <code>disabledUserSignup</code>, v2 tenants (<code>disabled_user_signup</code> / legacy <code>admin-restricted-operation</code> on locked sign-up).</td>
       <td>Real SMS/email providers.</td>
     </tr>
     <tr>
@@ -365,7 +365,7 @@ Full graph and request path: [docs/architecture.md](docs/architecture.md).
 | [docs/index.md](docs/index.md) | Architecture, configuration, ops, security posture |
 | [docs/services/](docs/services/index.md) | Per-service APIs, authz notes, CLI smoke |
 | [docs/ops.md](docs/ops.md) | Backup, restore, upgrade, graceful shutdown, CI matrix |
-| [docs/release.md](docs/release.md) | Cutting a release (`v1.7.1`, Hub `latest` / semver) |
+| [docs/release.md](docs/release.md) | Cutting a release (`v1.9.1`, Hub `latest` / semver) |
 | [tests/README.md](tests/README.md) | SDK and Terraform suites (Compose required for live runs) |
 
 ## Contributors

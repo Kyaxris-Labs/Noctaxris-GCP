@@ -21,7 +21,7 @@ address; Terraform typically uses the REST surface.
 | StreamingPull | Long-lived loop: recv acks/modacks, send messages until client cancels |
 | Push | If `pushConfig.pushEndpoint` is set, best-effort HTTP POST on publish (2xx acks that copy); endpoints gated by shared `httpegress` (lab catcher / loopback `:4588` default; open internet only with opt-in egress + exact allowlist) |
 | Push OIDC | `pushConfig.oidcToken` (`serviceAccountEmail`, `audience`) stored and returned; push sets `Authorization: Bearer` with RS256 lab JWT (jose; `alg=none` rejected) |
-| Push update | REST `PATCH` and `:modifyPushConfig` (including OIDC fields) |
+| Push update | REST `PATCH` and `:modifyPushConfig` (including OIDC fields); setting a reachable push endpoint immediately redelivers queued copies on that subscription |
 
 REST paths (colon actions live inside path wildcards):
 

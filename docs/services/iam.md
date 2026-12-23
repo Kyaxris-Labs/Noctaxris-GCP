@@ -89,6 +89,12 @@ Delete is soft-delete (`deleted: true`); list omits deleted rows unless
 `:undelete` restores the role; creating the same `roleId` fails until undelete
 (`iam.roles.undelete` on the project).
 
+With `NOCTAXRIS_GCP_LAB_STANDALONE=1`, the root-only lab route
+`POST /_noctaxris-gcp/lab/iamBindingAllowlist` can restrict a secret or crypto
+key so `setIamPolicy` accepts new members only from the configured allowlist.
+See [security-defaults.md](../security-defaults.md) and
+[configuration.md](../configuration.md).
+
 Creating a key seals Google-shaped credentials JSON at rest and returns
 `privateKeyData` (base64) once. The credentials JSON `private_key` field is an
 RSA PKCS#8 PEM (`BEGIN PRIVATE KEY`), not an access token. Clients mint a
