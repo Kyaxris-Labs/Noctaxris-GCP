@@ -365,7 +365,7 @@ func hmacMeta(k *store.HMACKey, hideSecret bool) map[string]any {
 		"projectId":           k.ProjectID,
 		"serviceAccountEmail": k.ServiceAccountEmail,
 		"state":               k.State,
-		"timeCreated":         k.CreatedAt,
+		"timeCreated":         store.FormatGCSDateTime(k.CreatedAt),
 	}
 	if !hideSecret && k.Secret != "" {
 		m["secret"] = k.Secret

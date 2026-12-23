@@ -298,12 +298,12 @@ func objectNotificationPayload(o *ObjectMeta, eventType string) map[string]any {
 		"md5Hash":        o.MD5Hash,
 		"crc32c":         o.CRC32C,
 		"metadata":       meta,
-		"timeCreated":    o.CreatedAt,
-		"updated":        o.UpdatedAt,
+		"timeCreated":    FormatGCSDateTime(o.CreatedAt),
+		"updated":        FormatGCSDateTime(o.UpdatedAt),
 		"storageClass":   "STANDARD",
 	}
 	if eventType == GCSEventObjectDelete {
-		out["timeDeleted"] = time.Now().UTC().Format(time.RFC3339Nano)
+		out["timeDeleted"] = FormatGCSDateTime(time.Now().UTC().Format(time.RFC3339Nano))
 	}
 	return out
 }

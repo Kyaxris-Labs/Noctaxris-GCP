@@ -1489,15 +1489,15 @@ func bucketJSON(b *store.Bucket) map[string]any {
 		"storageClass":   b.StorageClass,
 		"labels":         labels,
 		"metageneration": strconv.FormatInt(b.Metageneration, 10),
-		"timeCreated":    b.CreatedAt,
-		"updated":        updated,
+		"timeCreated":    store.FormatGCSDateTime(b.CreatedAt),
+		"updated":        store.FormatGCSDateTime(updated),
 		"selfLink":       "/storage/v1/b/" + b.Name,
 	}
 	if b.RetentionPeriodSeconds > 0 {
 		out["retentionPolicy"] = map[string]any{
 			"retentionPeriod": strconv.FormatInt(b.RetentionPeriodSeconds, 10),
 			"isLocked":        b.RetentionIsLocked,
-			"effectiveTime":   b.RetentionEffectiveTime,
+			"effectiveTime":   store.FormatGCSDateTime(b.RetentionEffectiveTime),
 		}
 	}
 	return out
@@ -1553,8 +1553,8 @@ func objectJSON(r *http.Request, o *store.ObjectMeta) map[string]any {
 		"md5Hash":        o.MD5Hash,
 		"crc32c":         o.CRC32C,
 		"metadata":       meta,
-		"timeCreated":    o.CreatedAt,
-		"updated":        o.UpdatedAt,
+		"timeCreated":    store.FormatGCSDateTime(o.CreatedAt),
+		"updated":        store.FormatGCSDateTime(o.UpdatedAt),
 		"storageClass":   "STANDARD",
 	}
 	if o.CacheControl != "" {

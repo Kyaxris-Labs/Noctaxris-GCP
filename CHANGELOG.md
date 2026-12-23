@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+## 1.9.1
+
+Patch after 1.9.0: Cloud Storage JSON timestamps use millisecond RFC 3339. Docker Hub: `kyaxris/noctaxris-gcp` (`1.9.1`, `1.9`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).
+
+- Cloud Storage JSON `timeCreated`, `updated`, retention `effectiveTime`, HMAC `timeCreated`, and object notification timestamps now use millisecond RFC 3339, matching the public API and avoiding `gcloud storage` datetime truncation warnings.
+
 ## 1.9.0
 
 Minor after 1.8.2: Scheduler HTTP catcher authorization, Pub/Sub resource IAM for publish, consume, and subscription update with push backlog redelivery on repoint, per-role IAM member allowlists, JSON object version listing, Cloud Run Invoker IAM disable and nested proxy bypass, Identity Platform project config and tenant sign-up controls, Artifact Registry Docker V2 tags list, clean `/_lab/` catcher/OIDC aliases, and Go 1.27.5 for stdlib govulncheck clear. Docker Hub: `kyaxris/noctaxris-gcp` (`1.9.0`, `1.9`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).

@@ -628,3 +628,78 @@ func TestGCSMediaLinkAndDownloadAlias(t *testing.T) {
 	}
 }
 
+func TestGCSJSONDateTimesUseMilliseconds(t *testing.T) {
+	mux, _, project := openGCS(t)
+	host := "127.0.0.1:4588"
+
+	create := httptest.NewRequest(http.MethodPost, "/storage/v1/b?project="+project, strings.NewReader(`{"name":"millis-ts","location":"US"}`))
+	create.Header.Set("Content-Type", "application/json")
+	create.Host = host
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, create)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create bucket: %d %s", rec.Code, rec.Body.String())
+	}
+	var bucket map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &bucket); err != nil {
+		t.Fatal(err)
+	}
+	assertGCSMillis(t, "bucket.timeCreated", bucket["timeCreated"])
+	assertGCSMillis(t, "bucket.updated", bucket["updated"])
+
+	up := httptest.NewRequest(http.MethodPost, "/upload/storage/v1/b/millis-ts/o?uploadType=media&name=note.txt", strings.NewReader("hello"))
+	up.Header.Set("Content-Type", "text/plain")
+	up.Host = host
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, up)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
+	}
+	var uploaded map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &uploaded); err != nil {
+		t.Fatal(err)
+	}
+	assertGCSMillis(t, "upload.timeCreated", uploaded["timeCreated"])
+	assertGCSMillis(t, "upload.updated", uploaded["updated"])
+
+	list := httptest.NewRequest(http.MethodGet, "/storage/v1/b/millis-ts/o", nil)
+	list.Host = host
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, list)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
+	}
+	var listed struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Items) != 1 {
+		t.Fatalf("list items = %d", len(listed.Items))
+	}
+	assertGCSMillis(t, "list.timeCreated", listed.Items[0]["timeCreated"])
+	assertGCSMillis(t, "list.updated", listed.Items[0]["updated"])
+}
+
+func assertGCSMillis(t *testing.T, field string, raw any) {
+	t.Helper()
+	s, ok := raw.(string)
+	if !ok {
+		t.Fatalf("%s type %T", field, raw)
+	}
+	parsed, err := time.Parse("2006-01-02T15:04:05.000Z", s)
+	if err != nil {
+		t.Fatalf("%s = %q: %v", field, s, err)
+	}
+	if parsed.Nanosecond()%1e6 != 0 {
+		t.Fatalf("%s = %q still has sub-millisecond precision", field, s)
+	}
+	if strings.Count(s, ".") != 1 || !strings.HasSuffix(s, "Z") {
+		t.Fatalf("%s = %q, want millisecond RFC 3339", field, s)
+	}
+	frac := strings.TrimSuffix(strings.SplitN(s, ".", 2)[1], "Z")
+	if len(frac) != 3 {
+		t.Fatalf("%s = %q, want 3 fractional digits", field, s)
+	}
+}
