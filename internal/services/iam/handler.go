@@ -620,17 +620,21 @@ func (h *Handler) setIamPolicy(w http.ResponseWriter, r *http.Request, projectRe
 		return
 	}
 	var req struct {
-		Policy authz.Policy `json:"policy"`
+		Policy *authz.Policy `json:"policy"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
 	}
-	if err := h.Store.PutIAMPolicyJSON(saResource, req.Policy); err != nil {
+	if req.Policy == nil {
+		gcperrors.InvalidArgument(w, "missing policy field")
+		return
+	}
+	if err := h.Store.PutIAMPolicyJSON(saResource, *req.Policy); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, req.Policy)
+	writeJSON(w, http.StatusOK, *req.Policy)
 }
 
 func (h *Handler) testIamPermissions(w http.ResponseWriter, r *http.Request, saResource string) {

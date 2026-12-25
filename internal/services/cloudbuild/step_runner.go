@@ -22,11 +22,12 @@ type StepRunner interface {
 
 // BuildStep is one Cloud Build step from the request JSON.
 type BuildStep struct {
-	Image     string
-	Args      []string
-	Env       []string
-	Script    string
-	SecretEnv []string
+	Image      string
+	Entrypoint string
+	Args       []string
+	Env        []string
+	Script     string
+	SecretEnv  []string
 }
 
 // EngineRunner runs steps on the nested engine (same family as Cloud Run :invoke).
@@ -165,6 +166,7 @@ func (r *EngineRunner) runOneStep(ctx context.Context, step BuildStep, extraHost
 	}
 	res, err := cli.RunBuildStep(ctx, compute.BuildStepRun{
 		Image:      step.Image,
+		Entrypoint: step.Entrypoint,
 		Cmd:        step.Args,
 		Env:        step.Env,
 		Script:     step.Script,
@@ -483,11 +485,12 @@ func parseBuildSteps(buildJSON string) []BuildStep {
 			continue
 		}
 		bs := BuildStep{
-			Image:     stringField(sm["name"]),
-			Script:    stringField(sm["script"]),
-			Args:      stringList(sm["args"]),
-			Env:       stringList(sm["env"]),
-			SecretEnv: stringList(sm["secretEnv"]),
+			Image:      stringField(sm["name"]),
+			Entrypoint: stringField(sm["entrypoint"]),
+			Script:     stringField(sm["script"]),
+			Args:       stringList(sm["args"]),
+			Env:        stringList(sm["env"]),
+			SecretEnv:  stringList(sm["secretEnv"]),
 		}
 		out = append(out, bs)
 	}

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.9.2
+
+Patch after 1.9.1: `setIamPolicy` rejects a missing `policy` object, Pub/Sub REST get IAM and `:testIamPermissions`, Registry V2 Basic token auth, Cloud Build step `entrypoint`, and related Cloud Run, catcher, and Identity Toolkit tenant checks. Docker Hub: `kyaxris/noctaxris-gcp` (`1.9.2`, `1.9`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).
+
+- Secret Manager, Artifact Registry, Cloud Run, Cloud Functions, Cloud KMS, IAM, and Resource Manager `setIamPolicy` REST handlers reject a body without a top-level `policy` object with HTTP 400 instead of treating it as an empty policy and clearing the resource policy.
+- Manual `POST` deliveries to the lab HTTP catcher record a caller-supplied `Authorization` header in the catcher dump, not only sender-minted Scheduler tokens; `authorization` stays omitted when none is sent.
+- Pub/Sub REST publish accepts JSON object/array `data` as compact UTF-8 JSON bytes; REST topic/subscription GET evaluates `pubsub.topics.get` / `pubsub.subscriptions.get` on the resource (project bindings still inherit), and topics/subscriptions expose `:testIamPermissions` against the resource or project.
+- Cloud Run v2 and Knative service responses omit internal `labResponseBody`, `labStatusCode`, and `labDelayMs` fixture fields from templates and template annotations; Admin API v2 GET/list responses rewrite `uri` scheme/host from the request `Host`.
+- Cloud Build steps pass `entrypoint` to the nested container entrypoint instead of ignoring it; Artifact Registry Registry V2 accepts HTTP Basic credentials on `/v2` routes using `oauth2accesstoken`, `oauth2`, or `_token` as the username and the lab token as the password.
+- Identity Toolkit `accounts:signInWithPassword` validates tenant existence and requires the user's tenant to match the supplied `tenantId` (including public tenant path routes), returning `tenant not found` for unknown tenants.
+
 ## 1.9.1
 
 Patch after 1.9.0: Cloud Storage JSON timestamps use millisecond RFC 3339. Docker Hub: `kyaxris/noctaxris-gcp` (`1.9.1`, `1.9`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).

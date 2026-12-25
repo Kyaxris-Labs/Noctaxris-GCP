@@ -325,17 +325,21 @@ func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.P
 		return
 	}
 	var req struct {
-		Policy authz.Policy `json:"policy"`
+		Policy *authz.Policy `json:"policy"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		gcperrors.InvalidArgument(w, "invalid setIamPolicy body")
 		return
 	}
-	if err := s.Store.PutIAMPolicyJSON(name, req.Policy); err != nil {
+	if req.Policy == nil {
+		gcperrors.InvalidArgument(w, "missing policy field")
+		return
+	}
+	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, req.Policy)
+	writeJSON(w, http.StatusOK, *req.Policy)
 }
 
 func (s *Service) patchRepository(w http.ResponseWriter, r *http.Request, p authn.Principal) {

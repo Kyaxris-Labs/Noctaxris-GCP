@@ -58,7 +58,7 @@ Create with:
 
 ### UpdateCryptoKey / IAM
 
-`PATCH` updates `labels` when `updateMask` is empty or contains `labels`. Per-cryptoKey IAM uses the shared `iam_policies` table keyed by the cryptoKey resource name.
+`PATCH` updates `labels` when `updateMask` is empty or contains `labels`. Per-cryptoKey IAM uses the shared `iam_policies` table keyed by the cryptoKey resource name. REST `:setIamPolicy` requires a top-level `policy` object; a body without `policy` returns HTTP 400 and leaves the stored policy unchanged.
 
 Destroying a version sets state `DESTROYED`. Later crypto ops return `FAILED_PRECONDITION`. Lab `:restore` returns the version to `ENABLED`.
 

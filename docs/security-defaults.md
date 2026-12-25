@@ -50,7 +50,11 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
 
 ## Authentication
 
-- API requests require `Authorization: Bearer <token>`.
+- API requests require `Authorization: Bearer <token>`. Artifact Registry Docker
+  Registry V2 routes (`/v2`, `/v2/...`) also accept HTTP Basic credentials with
+  username `oauth2accesstoken`, `oauth2`, or `_token` and the lab token as the
+  password; the password resolves to the same principal as Bearer. See
+  [services/artifact-registry.md](services/artifact-registry.md).
 - Root token comes from `NOCTAXRIS_GCP_ROOT_ACCESS_TOKEN` and maps to `NOCTAXRIS_GCP_ROOT_SERVICE_ACCOUNT`.
 - Other tokens are SHA-256 hashed and looked up in `access_tokens` (minted by
   SA JWT bearer grant at `POST /token` / `POST /oauth2/token`, IAM Credentials
@@ -90,16 +94,18 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   - Lab HTTP catcher `POST`/`GET` `/_noctaxris-gcp/http-catcher` and its strip
     alias `/_lab/http-catcher` (plus `POST` under either prefix with a subpath); the
     catcher path is accepted as a delivery destination on any host/port because it
-    is recorded in-process and never dialed. Dump returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. `authorization` is omitted when the sender did not mint one
+    is recorded in-process and never dialed. Dump returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. Manual `POST` deliveries record the request's `Authorization` header; `authorization` is omitted when none is supplied
   - STS `POST /v1/token` (WIF subject_token exchange)
   - SA OAuth JWT bearer grant `POST /token` and `POST /oauth2/token`
   - OIDC lab discovery/JWKS `GET /_noctaxris-gcp/oidc-lab/.well-known/...` and its
     strip alias `/_lab/oidc-lab/.well-known/...` (no mint route)
-  - Identity Toolkit client methods under `/identitytoolkit.googleapis.com/v1/accounts…`
+  - Identity Toolkit client routes `/identitytoolkit.googleapis.com/v1/accounts*`
+    and tenant client routes `/identitytoolkit.googleapis.com/v1/projects/{project}/tenants/{tenant}/accounts:signUp|:signInWithPassword`
     skip middleware Bearer (`idToken` self-lookup stays public). `accounts:lookup` with
     `email[]` / `localId[]` / phone / federated is denied without admin Bearer; see
     [firebase-auth.md](services/firebase-auth.md). Admin paths under
-    `/v1/projects/{project}/accounts…` still require Bearer
+    `/v1/projects/{project}/accounts` and v2 tenant/config routes still require
+    Bearer
   - Lab edge dataplane `GET`/`HEAD` `/lb/{project}/{rule}/…` and `/cdn/{project}/{id}/…`
     (Bearer optional; GCS origin requires `storage.objects.get` via principal or
     `allUsers`. Control-plane CRUD stays Bearer-required)
@@ -115,9 +121,12 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
     only when the TCP peer is link-local; Host alone is not enough
 - Lab HTTP catcher deliveries are recorded in-process (Pub/Sub push, Eventarc,
   Scheduler, Cloud Tasks short-circuit, or public POST accept). The catcher GET
-  stays unauthenticated and can contain a minted bearer. Scheduler stores the
-  minted `Authorization` value on that delivery when the job names `oidcToken`
-  or `oauthToken`. Create, update, and run reject a job that sets both.
+  stays unauthenticated and can contain a minted bearer or a manual POST
+  caller's `Authorization` header; do not send production credentials to the
+  catcher. Manual `POST` accept records the request's `Authorization` header on
+  the delivery. Scheduler stores the minted `Authorization` value on that
+  delivery when the job names `oidcToken` or `oauthToken`. Create, update, and
+  run reject a job that sets both.
   Resume requires `iam.serviceAccounts.actAs` before it enables a job that names
   a service account.
   A Scheduler Pub/Sub target must be `projects/{project}/topics/{topic}`.
@@ -149,6 +158,10 @@ The pair shipped in `docker/.env.example` is refused when listen is non-loopback
 
 - IAM allow policies are stored per resource in SQLite.
 - Deny by default.
+- Secret Manager, Artifact Registry, Cloud Run, Cloud Functions, Cloud KMS, IAM,
+  and Resource Manager REST `setIamPolicy` handlers require a top-level `policy`
+  object; a body without `policy` returns HTTP 400 and leaves the stored policy
+  unchanged.
 - The authenticated root principal bypasses IAM evaluation. This matches lab
   operator convenience in the AWS-shaped sibling product and is intentional.
   Documented here so operators do not treat root as a normal service account.

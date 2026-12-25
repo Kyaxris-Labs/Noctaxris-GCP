@@ -159,6 +159,7 @@ func (c *Client) RunLabOneShot(ctx context.Context, imageRef string) (OneShotRes
 // BuildStepRun is one Cloud Build step for nested engine execution.
 type BuildStepRun struct {
 	Image      string
+	Entrypoint string
 	Cmd        []string
 	Env        []string
 	Script     string
@@ -192,8 +193,11 @@ func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotRe
 	}
 
 	cmd := step.Cmd
+	var entrypoint []string
 	if strings.TrimSpace(step.Script) != "" {
 		cmd = []string{"sh", "-c", step.Script}
+	} else if ep := strings.TrimSpace(step.Entrypoint); ep != "" {
+		entrypoint = []string{ep}
 	}
 
 	name := "noctaxris-gcp-cb-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
@@ -206,10 +210,11 @@ func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotRe
 	}
 	create, err := c.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config: &container.Config{
-			Image: ref,
-			Cmd:   cmd,
-			Env:   step.Env,
-			Tty:   false,
+			Image:      ref,
+			Entrypoint: entrypoint,
+			Cmd:        cmd,
+			Env:        step.Env,
+			Tty:        false,
 		},
 		HostConfig: hostCfg,
 		Name:       name,
@@ -419,9 +424,9 @@ func (c *Client) EnsureRedpanda(ctx context.Context, containerName string, owner
 	}
 	create, err := c.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Config: &container.Config{
-			Image: ref,
-			Cmd:   RedpandaStartCmd(name),
-			Tty:   false,
+			Image:  ref,
+			Cmd:    RedpandaStartCmd(name),
+			Tty:    false,
 			Labels: labels,
 			ExposedPorts: network.PortSet{
 				network.MustParsePort("9092/tcp"): struct{}{},

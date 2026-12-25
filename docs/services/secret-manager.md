@@ -34,6 +34,9 @@ REST paths (project-scoped):
 - `GET /v1/projects/{project}/secrets/{secret}/versions/{version}:access`
 - `POST .../versions/{version}:enable|disable|destroy`
 
+REST `:setIamPolicy` requires a top-level `policy` object; a body without
+`policy` returns HTTP 400 and leaves the stored policy unchanged.
+
 Create/patch accept official-shaped `rotation` (`nextRotationTime`,
 `rotationPeriod` Duration like `86400s`) and optional `topics[{name}]`. The lab
 stores these fields; it does not schedule timers or publish Pub/Sub rotation

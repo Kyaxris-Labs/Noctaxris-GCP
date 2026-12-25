@@ -30,7 +30,7 @@ those keeps the one-shot nested `:invoke` path above.
 | Admission | Binary Authorization is consulted on create and patch first. Denied images never reach the engine. |
 | Image | Must pass the pull allowlist (`python:3.13-slim-bookworm` is pinned by default, extend with `NOCTAXRIS_GCP_IMAGE_PULL_ALLOWLIST`). An image already present in the engine is used without a registry pull, so a digest-pinned or exact-ref allowlisted image can be loaded into the engine ahead of time. |
 | Start | Container joins the lab bridge with the container port published on the engine (ephemeral host port, or `NOCTAXRIS_GCP_RUN_PUBLISH_PORT` when set). Container port comes from `ports[0].containerPort` (default 8080) and is passed as `PORT`. `command` maps to the entrypoint and `args` to the command. Template env is passed through. When `NOCTAXRIS_GCP_INJECT_HOST_GATEWAY` is `1`/`true` the container gets `host.docker.internal:host-gateway` so it can reach the lab API on `:4588`. |
-| URI | `service.uri` is `http://127.0.0.1:4588/run/{project}/{location}/{service}/`. When `NOCTAXRIS_GCP_RUN_PUBLIC_URI_BASE` is a valid `http(s)` URL (for example `http://127.0.0.1:8091` when the engine port is host-published), `service.uri` is that base followed by `/`. |
+| URI | `service.uri` is `http://127.0.0.1:4588/run/{project}/{location}/{service}/`. When `NOCTAXRIS_GCP_RUN_PUBLIC_URI_BASE` is a valid `http(s)` URL (for example `http://127.0.0.1:8091` when the engine port is host-published), `service.uri` is that base followed by `/`. Admin API v2 GET and list responses rewrite a stored `uri` to `http://<request Host>` plus the stored path; create/update Operation responses and Knative responses keep the stored URI. |
 | Patch | Template patch removes the prior container and starts a new one. Traffic-only patch leaves it running. |
 | Delete | Service delete force-removes the container. |
 | Failure | Start failure keeps the mock `:invoke` URI unless `NOCTAXRIS_GCP_NESTED_ENGINE_FAIL_CLOSED` is `1`/`true`. Then create returns `FAILED_PRECONDITION` and the new service is rolled back. A failed patch returns the same error and the service reverts to mock URI. |
@@ -53,8 +53,9 @@ nested Run service per engine.
 ## Status
 
 **lab** — services CRUD with traffic metadata, jobs CRUD theatre, revision list,
-service IAM get/set, Knative Serving v1 list/get/create/replace/delete,
-`:invoke` mock with status/delay theatre and opt-in nested DinD one-shot
+service IAM get/set, Knative Serving v1 list/get/create/replace/delete, Admin v2
+GET/list URI host rewrite, response fixture-field stripping, `:invoke` mock with
+status/delay theatre and opt-in nested DinD one-shot
 (`NOCTAXRIS_GCP_DOCKER_HOST`).
 
 ## Wire protocol
@@ -77,6 +78,11 @@ REST on the shared listener (`http://127.0.0.1:4588`).
 | `GET` | `/v2/projects/{p}/locations/{loc}/jobs` |
 | `GET`/`PATCH`/`DELETE` | `/v2/projects/{p}/locations/{loc}/jobs/{job}` |
 | `GET` | `/computeMetadata/v1` and `/computeMetadata/v1/...` (`Metadata-Flavor: Google`) |
+
+Admin API v2 service GET and list requests rewrite the returned `uri` scheme/host
+to `http://<request Host>` when the stored `uri` has a host (the path is kept).
+Create/update Operation `response` objects and Knative responses return the
+stored URI unchanged.
 
 ### Knative Serving v1
 
@@ -111,6 +117,12 @@ Create/patch may include `traffic` (percent allocation to latest/revision). Opti
 | env `RESPONSE_STATUS` | Same as `labStatusCode` |
 | `template.labDelayMs` | Sleep theatre before respond (capped at 5000) |
 | env `RESPONSE_DELAY_MS` | Same as `labDelayMs` |
+
+Admin API v2 service responses (including create/update Operation `response`
+objects) strip `labResponseBody`, `labStatusCode`, and `labDelayMs` from
+`template` and `template.metadata.annotations`. Knative Service, Configuration,
+Revision, and Route responses omit the same annotation keys. Stored template
+values still drive mock `:invoke` and the mock-vs-nested choice.
 
 Otherwise invoke returns `{"ok":true,"service":"..."}` without template env. Nested engine detail also omits env. Last invoke stores method, path, query, headers (Authorization omitted), and body.
 
@@ -157,6 +169,9 @@ Checked on `projects/{project}` for control-plane actions:
 - `run.services.create|get|list|update|delete|getIamPolicy|setIamPolicy`
 - `run.revisions.get|list|delete` (Knative revision paths; viewer gets get/list)
 - `run.jobs.create|get|list|update|delete`
+
+REST `:setIamPolicy` requires a top-level `policy` object; a body without
+`policy` returns HTTP 400 and leaves the stored policy unchanged.
 
 `:invoke` and the `/run/` nested browser proxy both use Invoker
 (`run.routes.invoke`) on the **service resource** and the project unless the service has `invokerIamDisabled: true` (from create/patch body or template annotation `run.googleapis.com/invoker-iam-disabled: "true"`), in which case `:invoke` and `/run/` still require the service to exist but skip Invoker IAM. An

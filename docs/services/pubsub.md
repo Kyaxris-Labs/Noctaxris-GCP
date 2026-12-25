@@ -11,8 +11,8 @@ address; Terraform typically uses the REST surface.
 
 | Area | Surface |
 |------|---------|
-| Topics | Create / Get / List / Delete / Update (gRPC + REST); Publish |
-| Subscriptions | Create / Get / List / Delete / Update (gRPC + REST); Pull; Acknowledge; ModifyAckDeadline |
+| Topics | Create / Get / List / Delete / Update (gRPC + REST); Publish; REST `:testIamPermissions` |
+| Subscriptions | Create / Get / List / Delete / Update (gRPC + REST); Pull; Acknowledge; ModifyAckDeadline; REST `:testIamPermissions` |
 | Snapshots | Create / Get / List / Delete (gRPC + REST); metadata only |
 | Dead letter | `deadLetterPolicy.deadLetterTopic` + `maxDeliveryAttempts` (5–100); after max pull or failed push attempts, message is published to the DL topic and removed |
 | Exactly-once | `enableExactlyOnceDelivery` stored and returned (theatre flag; no ordering/EOS lease semantics beyond storage) |
@@ -26,11 +26,16 @@ address; Terraform typically uses the REST surface.
 REST paths (colon actions live inside path wildcards):
 
 - `PUT|GET|PATCH|DELETE /v1/projects/{p}/topics/{topic}`
-- `POST /v1/projects/{p}/topics/{topic}:publish`
+- `POST /v1/projects/{p}/topics/{topic}:publish|:testIamPermissions`
 - `PUT|GET|PATCH|DELETE /v1/projects/{p}/subscriptions/{sub}`
-- `POST .../subscriptions/{sub}:pull|:acknowledge|:modifyAckDeadline|:modifyPushConfig|:seek`
+- `POST .../subscriptions/{sub}:pull|:acknowledge|:modifyAckDeadline|:modifyPushConfig|:seek|:testIamPermissions`
 - `PUT|GET|DELETE /v1/projects/{p}/snapshots/{snap}`
 - `GET /v1/projects/{p}/snapshots`
+
+REST `:publish` message `data` accepts a JSON string (decoded as base64 when
+valid, otherwise treated as raw UTF-8) or another non-string JSON value (for
+example an object or array), normalized to compact UTF-8 JSON bytes. Missing or
+`null` data is empty.
 
 Create snapshot body: `{"subscription":"projects/.../subscriptions/...","labels":{...}}`.
 Response includes `name`, `topic` (from the subscription), `expireTime` (lab: create+7d), and `labels`.
@@ -49,12 +54,21 @@ The lab JWT is RS256-signed with the stable oidc-lab key (jose; not
 `alg=none`) with `aud` = audience (or the push endpoint when audience is empty),
 and `email` / `sub` = the service account email. This is not Google-signed OIDC.
 Unlike Cloud Scheduler, Pub/Sub returns `oidcToken` on get (API-shaped config).
-Lab catcher deliveries also record the `authorization` header value on the catcher
-JSON for tests.
+Pub/Sub catcher deliveries embed the push `authorization` header value in the
+wrapped delivery body for tests.
 
 ### Authz
 
-`pubsub.topics.publish` is checked on the topic resource `projects/{projectId}/topics/{topicId}`. `pubsub.subscriptions.consume` (Pull, Acknowledge, ModifyAckDeadline, StreamingPull, Seek) and `pubsub.subscriptions.update` (REST `PATCH`, `:modifyPushConfig`, gRPC UpdateSubscription and ModifyPushConfig) are checked on the subscription resource `projects/{projectId}/subscriptions/{subscriptionId}`. gRPC uses the caller-supplied name. REST builds that name from the project and id in the path. The name has to be those four segments, with a non-empty project and id. An empty string, a project-only `projects/{projectId}`, a missing id, an extra segment, or any other shape is rejected with invalid argument before IAM is evaluated, on both gRPC and REST. A project binding still grants publish, consume, or update for every well-formed topic or subscription in that project, because the evaluator walks the parent project. Permission is checked before existence, so a well-formed name the caller cannot use is permission denied even when the topic or subscription is absent. List, get, create, delete, snapshots, and `pubsub.topics.attachSubscription` stay on `projects/{projectId}`. CreateSubscription also requires `pubsub.topics.attachSubscription` on the topic's project. OIDC push config requires `iam.serviceAccounts.actAs` as above.
+`pubsub.topics.publish` is checked on the topic resource `projects/{projectId}/topics/{topicId}`. `pubsub.subscriptions.consume` (Pull, Acknowledge, ModifyAckDeadline, StreamingPull, Seek) and `pubsub.subscriptions.update` (REST `PATCH`, `:modifyPushConfig`, gRPC UpdateSubscription and ModifyPushConfig) are checked on the subscription resource `projects/{projectId}/subscriptions/{subscriptionId}`. gRPC uses the caller-supplied name. REST builds that name from the project and id in the path. The name has to be those four segments, with a non-empty project and id. An empty string, a project-only `projects/{projectId}`, a missing id, an extra segment, or any other shape is rejected with invalid argument before IAM is evaluated, on both gRPC and REST. A project binding still grants publish, consume, or update for every well-formed topic or subscription in that project, because the evaluator walks the parent project. Permission is checked before existence, so a well-formed name the caller cannot use is permission denied even when the topic or subscription is absent.
+
+REST topic GET and subscription GET check `pubsub.topics.get` / `pubsub.subscriptions.get` on the topic or subscription resource; project bindings still grant through the parent. gRPC GetTopic and GetSubscription remain project-scoped (`projects/{projectId}`). List, create, delete, topic PATCH, snapshots, and `pubsub.topics.attachSubscription` stay on `projects/{projectId}`; REST subscription PATCH stays on the subscription resource. CreateSubscription also requires `pubsub.topics.attachSubscription` on the topic's project. OIDC push config requires `iam.serviceAccounts.actAs` as above.
+
+REST `POST .../topics/{topic}:testIamPermissions` and
+`POST .../subscriptions/{sub}:testIamPermissions` require a Bearer principal and
+evaluate each requested permission on the topic/subscription resource or the
+parent project (`TestIamPermissionsAny`), returning the granted subset as
+`{"permissions":[...]}`. They do not check resource existence and do not require
+a separate permission to call.
 
 When `NOCTAXRIS_GCP_VPCSC_ENFORCE` is on, publish (gRPC and REST) also checks VPC
 Service Controls for `pubsub.googleapis.com`. The caller project is the SA email

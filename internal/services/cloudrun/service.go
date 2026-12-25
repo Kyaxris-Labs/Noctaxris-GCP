@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -316,7 +317,7 @@ func (s *Service) getOrInvoke(w http.ResponseWriter, r *http.Request, p authn.Pr
 		gcperrors.NotFound(w, "Service not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, toServiceJSON(svc))
+	writeJSON(w, http.StatusOK, toServiceJSONWithHost(svc, r.Host))
 }
 
 func (s *Service) listServices(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -333,7 +334,7 @@ func (s *Service) listServices(w http.ResponseWriter, r *http.Request, p authn.P
 	}
 	items := make([]map[string]any, 0, len(list))
 	for _, svc := range list {
-		items = append(items, toServiceJSON(svc))
+		items = append(items, toServiceJSONWithHost(svc, r.Host))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"services": items})
 }
@@ -524,17 +525,21 @@ func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.P
 		return
 	}
 	var req struct {
-		Policy authz.Policy `json:"policy"`
+		Policy *authz.Policy `json:"policy"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		gcperrors.InvalidArgument(w, "invalid setIamPolicy body")
 		return
 	}
-	if err := s.Store.PutIAMPolicyJSON(name, req.Policy); err != nil {
+	if req.Policy == nil {
+		gcperrors.InvalidArgument(w, "missing policy field")
+		return
+	}
+	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, req.Policy)
+	writeJSON(w, http.StatusOK, *req.Policy)
 }
 
 func (s *Service) createJob(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -760,9 +765,29 @@ func (s *Service) invoke(w http.ResponseWriter, r *http.Request, p authn.Princip
 	_, _ = w.Write(result.Body)
 }
 
+func toServiceJSONWithHost(svc store.RunService, host string) map[string]any {
+	out := toServiceJSON(svc)
+	if strings.TrimSpace(host) == "" {
+		return out
+	}
+	raw, _ := out["uri"].(string)
+	if raw == "" {
+		return out
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return out
+	}
+	u.Scheme = "http"
+	u.Host = host
+	out["uri"] = u.String()
+	return out
+}
+
 func toServiceJSON(svc store.RunService) map[string]any {
 	var tpl any
 	_ = json.Unmarshal([]byte(svc.TemplateJSON), &tpl)
+	stripLabTemplateFields(tpl)
 	var traffic any
 	if svc.TrafficJSON != "" {
 		_ = json.Unmarshal([]byte(svc.TrafficJSON), &traffic)

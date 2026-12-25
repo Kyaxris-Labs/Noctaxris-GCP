@@ -30,6 +30,7 @@ func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:signUp", s.wrapOptional(principalFrom, s.signUp))
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/projects/{projectId}/tenants/{tenantId}/accounts:signUp", s.wrapOptional(principalFrom, s.signUp))
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:signInWithPassword", s.wrapOptional(principalFrom, s.signIn))
+	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/projects/{projectId}/tenants/{tenantId}/accounts:signInWithPassword", s.wrapOptional(principalFrom, s.signIn))
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:lookup", s.wrapOptional(principalFrom, s.lookup))
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:delete", s.wrapOptional(principalFrom, s.deleteAccount))
 	mux.HandleFunc("POST /identitytoolkit.googleapis.com/v1/accounts:update", s.wrapOptional(principalFrom, s.updateAccount))
@@ -328,18 +329,35 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request, _ authn.Princip
 		Password          string `json:"password"`
 		ReturnSecureToken bool   `json:"returnSecureToken"`
 		TargetProjectID   string `json:"targetProjectId"`
+		TenantID          string `json:"tenantId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
 	}
+	if tenantID := strings.TrimSpace(r.PathValue("tenantId")); tenantID != "" {
+		body.TenantID = tenantID
+	}
+	if projectID := strings.TrimSpace(r.PathValue("projectId")); projectID != "" {
+		body.TargetProjectID = projectID
+	}
 	project := s.projectFromBody(r, body.TargetProjectID)
+	body.TenantID = strings.TrimSpace(body.TenantID)
+	if body.TenantID != "" {
+		if _, ok, err := s.Store.GetIdentityTenant(project, body.TenantID); err != nil {
+			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+			return
+		} else if !ok {
+			gcperrors.NotFound(w, "tenant not found")
+			return
+		}
+	}
 	u, ok, err := s.Store.GetFirebaseUserByEmail(project, body.Email)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	if !ok || !checkPassword(u.PasswordHash, body.Password) || u.Disabled {
+	if !ok || !checkPassword(u.PasswordHash, body.Password) || u.Disabled || strings.TrimSpace(u.TenantID) != body.TenantID {
 		gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusInvalidArgument, "INVALID_LOGIN_CREDENTIALS")
 		return
 	}

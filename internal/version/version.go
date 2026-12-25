@@ -4,5 +4,5 @@ package version
 // Version is the Noctaxris-GCP release semver.
 // Override at link time:
 //
-//	-ldflags "-X github.com/Kyaxris-Labs/Noctaxris-GCP/internal/version.Version=1.9.1"
-var Version = "1.9.1"
+//	-ldflags "-X github.com/Kyaxris-Labs/Noctaxris-GCP/internal/version.Version=1.9.2"
+var Version = "1.9.2"

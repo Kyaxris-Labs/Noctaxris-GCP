@@ -105,7 +105,7 @@ or DB ports are published to the operator host by default. The Compose volume
 |---------|------|
 | `internal/config` | `NOCTAXRIS_GCP_*` load + loopback / TLS gate + Docker host validation |
 | `internal/compute` | Nested DinD dial, image allowlist, Cloud Run one-shot invoker and long-lived HTTP start/proxy helpers |
-| `internal/kernel/authn` | Bearer extraction; root vs registered tokens |
+| `internal/kernel/authn` | Bearer extraction (Artifact Registry `/v2` Basic token alias); root vs registered tokens |
 | `internal/kernel/authz` | IAM policy Evaluate / testIamPermissions (project parent + CRM folder/org ancestry) |
 | `internal/kernel/audit` | JSONL audit writer |
 | `internal/store` | SQLite schema, Seal/Unseal, EnsureRoot |
@@ -137,7 +137,7 @@ or DB ports are published to the operator host by default. The Compose volume
 
 1. Assign `X-Request-Id` when missing.
 2. Skip auth for health / ready / version.
-3. For REST: require Bearer; attach principal to context.
+3. For REST: require Bearer (or Basic token credentials on Artifact Registry `/v2` paths); attach principal to context.
 4. For gRPC: Bearer interceptor attaches principal; handlers re-check IAM.
 5. Handlers call authz with `(principal, permission, resource)`.
 6. Persist through the store; seal sensitive columns with the master key.

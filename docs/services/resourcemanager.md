@@ -63,7 +63,10 @@ the folder and `destinationParent`. Folder search authorizes against `folders/-`
 Tag key create/list authorize against the TagKey `parent`; tag binding create/list
 authorize against the binding `parent`. The root principal bypasses IAM
 evaluation. `testIamPermissions` returns the subset of requested permissions the
-caller holds; calling it does not require its own permission.
+caller holds; calling it does not require its own permission. REST
+`:setIamPolicy` for projects, organizations, and folders requires a top-level
+`policy` object; a body without `policy` returns HTTP 400 and leaves the stored
+policy unchanged.
 
 ### Organization
 

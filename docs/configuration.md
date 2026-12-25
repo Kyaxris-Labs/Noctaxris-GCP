@@ -116,6 +116,11 @@ before starting. Startup refuses that pair on the non-loopback container bind.
 | Prowler GCP | `CLOUDSDK_AUTH_ACCESS_TOKEN` and `GOOGLE_CLOUD_PROJECT`, plus Host/SNI. gcloud `api_endpoint_overrides` do not move Prowler's `googleapiclient.discovery` clients |
 | Terraform Google provider | Custom endpoints with versioned path suffixes (see below) |
 
+Artifact Registry Docker Registry V2 routes (`/v2`, `/v2/...`) also accept
+Docker-style HTTP Basic credentials: username `oauth2accesstoken`, `oauth2`, or
+`_token`, with the lab token as the password. See
+[services/artifact-registry.md](services/artifact-registry.md).
+
 Cloud Build and Eventarc share regional
 `.../locations/{loc}/triggers` on the mux: create selects by body shape
 (Eventarc keys vs Cloud Build). Project-scoped `/v1/projects/{p}/triggers` remains

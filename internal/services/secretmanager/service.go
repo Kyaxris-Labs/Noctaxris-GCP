@@ -461,28 +461,32 @@ func (s *Service) httpSetIamPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Policy authz.Policy `json:"policy"`
+		Policy *authz.Policy `json:"policy"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		gcperrors.InvalidArgument(w, "invalid setIamPolicy body")
+		return
+	}
+	if req.Policy == nil {
+		gcperrors.InvalidArgument(w, "missing policy field")
 		return
 	}
 	var caller authn.Principal
 	if s.HTTPPrincipal != nil {
 		caller, _ = s.HTTPPrincipal(r)
 	}
-	if reject, err := s.Store.RejectNewIAMMembers(name, caller.IsRoot, req.Policy); err != nil {
+	if reject, err := s.Store.RejectNewIAMMembers(name, caller.IsRoot, *req.Policy); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	} else if reject {
 		gcperrors.PermissionDenied(w, "binding member is not permitted")
 		return
 	}
-	if err := s.Store.PutIAMPolicyJSON(name, req.Policy); err != nil {
+	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, req.Policy)
+	writeJSON(w, http.StatusOK, *req.Policy)
 }
 
 func (s *Service) httpTestIamPermissions(w http.ResponseWriter, r *http.Request) {

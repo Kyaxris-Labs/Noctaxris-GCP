@@ -69,6 +69,9 @@ Checked on `projects/{project}` for control-plane actions:
 `roles/cloudfunctions.invoker` on the function IAM policy can invoke; without a
 project or function Invoker binding, invoke is denied. Root still bypasses.
 
+REST `:setIamPolicy` requires a top-level `policy` object; a body without
+`policy` returns HTTP 400 and leaves the stored policy unchanged.
+
 ## Emulator limits
 
 - `:invoke` is an in-process stub only: returns stored `labResponse` JSON (or a

@@ -163,7 +163,7 @@ func (s *Server) handleHTTPCatcherAccept(w http.ResponseWriter, r *http.Request)
 		gcperrors.WriteREST(w, http.StatusRequestEntityTooLarge, gcperrors.StatusInvalidArgument, "body too large")
 		return
 	}
-	store.RecordHTTPCatcher(string(body))
+	store.RecordHTTPCatcherDelivery(string(body), strings.TrimSpace(r.Header.Get("Authorization")))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
 }

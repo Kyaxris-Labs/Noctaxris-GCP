@@ -182,7 +182,7 @@ func (h *restHandler) createOrReplaceTopic(w http.ResponseWriter, r *http.Reques
 func (h *restHandler) getTopic(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	topicID, _ := splitColon(r.PathValue("topic"))
-	if !h.require(w, r, "pubsub.topics.get", projectResource(project)) {
+	if !h.require(w, r, "pubsub.topics.get", topicName(project, topicID)) {
 		return
 	}
 	t, ok, err := h.svc.Store.GetTopic(topicName(project, topicID))
@@ -242,10 +242,12 @@ func (h *restHandler) deleteTopic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *restHandler) topicPost(w http.ResponseWriter, r *http.Request) {
-	_, action := splitColon(r.PathValue("topic"))
+	topicID, action := splitColon(r.PathValue("topic"))
 	switch action {
 	case "publish":
 		h.publish(w, r)
+	case "testIamPermissions":
+		h.testIamPermissions(w, r, topicName(r.PathValue("project"), topicID))
 	default:
 		gcperrors.InvalidArgument(w, "unsupported topics custom method")
 	}
@@ -270,7 +272,7 @@ func (h *restHandler) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Messages []struct {
-			Data       string            `json:"data"`
+			Data       json.RawMessage   `json:"data"`
 			Attributes map[string]string `json:"attributes"`
 		} `json:"messages"`
 	}
@@ -280,11 +282,7 @@ func (h *restHandler) publish(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := make([]string, 0, len(body.Messages))
 	for _, m := range body.Messages {
-		data, err := base64.StdEncoding.DecodeString(m.Data)
-		if err != nil {
-			// REST also accepts raw UTF-8 in some clients; try plain.
-			data = []byte(m.Data)
-		}
+		data := decodeRESTPublishData(m.Data)
 		id, copies, err := h.svc.Store.PublishFanout(name, data, m.Attributes)
 		if err != nil {
 			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -386,7 +384,7 @@ func (h *restHandler) createOrReplaceSubscription(w http.ResponseWriter, r *http
 func (h *restHandler) getSubscription(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	subID, _ := splitColon(r.PathValue("subscription"))
-	if !h.require(w, r, "pubsub.subscriptions.get", projectResource(project)) {
+	if !h.require(w, r, "pubsub.subscriptions.get", subName(project, subID)) {
 		return
 	}
 	sub, ok, err := h.svc.Store.GetSubscription(subName(project, subID))
@@ -483,7 +481,7 @@ func (h *restHandler) deleteSubscription(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *restHandler) subscriptionPost(w http.ResponseWriter, r *http.Request) {
-	_, action := splitColon(r.PathValue("subscription"))
+	subID, action := splitColon(r.PathValue("subscription"))
 	switch action {
 	case "pull":
 		h.pull(w, r)
@@ -495,9 +493,70 @@ func (h *restHandler) subscriptionPost(w http.ResponseWriter, r *http.Request) {
 		h.modifyPushConfig(w, r)
 	case "seek":
 		h.seek(w, r)
+	case "testIamPermissions":
+		h.testIamPermissions(w, r, subName(r.PathValue("project"), subID))
 	default:
 		gcperrors.InvalidArgument(w, "unsupported subscriptions custom method")
 	}
+}
+
+func decodeRESTPublishData(raw json.RawMessage) []byte {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		if decoded, err := base64.StdEncoding.DecodeString(text); err == nil {
+			return decoded
+		}
+		// REST also accepts raw UTF-8 in some clients.
+		return []byte(text)
+	}
+	// Some non-Google clients send a JSON object/array as data; normalize it
+	// to compact UTF-8 JSON bytes instead of rejecting the request.
+	var value any
+	if err := json.Unmarshal(raw, &value); err == nil {
+		if encoded, err := json.Marshal(value); err == nil {
+			return encoded
+		}
+	}
+	return raw
+}
+
+func (h *restHandler) testIamPermissions(w http.ResponseWriter, r *http.Request, resource string) {
+	if h.principal == nil {
+		gcperrors.Unauthenticated(w, "")
+		return
+	}
+	p, ok := h.principal(r)
+	if !ok {
+		gcperrors.Unauthenticated(w, "")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		gcperrors.InvalidArgument(w, "unable to read body")
+		return
+	}
+	var req struct {
+		Permissions []string `json:"permissions"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			gcperrors.InvalidArgument(w, "invalid testIamPermissions body")
+			return
+		}
+	}
+	project := r.PathValue("project")
+	granted, err := h.svc.Authz.TestIamPermissionsAny(p.Email, p.IsRoot, []string{resource, projectResource(project)}, req.Permissions)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if granted == nil {
+		granted = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"permissions": granted})
 }
 
 func (h *restHandler) pull(w http.ResponseWriter, r *http.Request) {

@@ -17,6 +17,11 @@ Step images must be pinned lab bases (`alpine:3.23` and the other entries in
 `AllowImagePull`) or listed in
 `NOCTAXRIS_GCP_IMAGE_PULL_ALLOWLIST`. Unallowlisted images fail the step.
 
+A step's `entrypoint` string sets the nested container entrypoint when the step
+has no `script`; `args` are passed as the container command. Empty or
+whitespace-only `entrypoint` is ignored. When `script` is present it runs via
+`sh -c` and `entrypoint` is not applied.
+
 ## Build list and get (GCP-shaped)
 
 `listBuilds` and `getBuild` follow real Cloud Build IAM: any principal with

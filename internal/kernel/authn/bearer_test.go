@@ -146,6 +146,9 @@ func TestIsPublicPath(t *testing.T) {
 	if !authn.IsPublicPath("/identitytoolkit.googleapis.com/v1/projects/p/tenants/open-t/accounts:signUp", false) {
 		t.Fatal("tenant signUp should be public")
 	}
+	if !authn.IsPublicPath("/identitytoolkit.googleapis.com/v1/projects/p/tenants/open-t/accounts:signInWithPassword", false) {
+		t.Fatal("tenant signInWithPassword should be public")
+	}
 	if authn.IsPublicPath("/identitytoolkit.googleapis.com/v1/projects/p/tenants/open-t/accounts", false) {
 		t.Fatal("tenant admin paths should require auth")
 	}

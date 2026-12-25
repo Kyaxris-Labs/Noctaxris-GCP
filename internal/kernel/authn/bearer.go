@@ -2,6 +2,7 @@ package authn
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -45,6 +46,16 @@ type Authenticator struct {
 // AuthenticateRequest extracts and validates the Bearer token from r.
 func (a *Authenticator) AuthenticateRequest(r *http.Request) (Principal, error) {
 	raw := r.Header.Get("Authorization")
+	if strings.HasPrefix(raw, "Basic ") && (r.URL.Path == "/v2" || strings.HasPrefix(r.URL.Path, "/v2/")) {
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(raw, "Basic ")))
+		if err == nil {
+			user, pass, ok := strings.Cut(string(decoded), ":")
+			if ok && (user == "oauth2accesstoken" || user == "oauth2" || user == "_token") && strings.TrimSpace(pass) != "" {
+				return a.AuthenticateToken(strings.TrimSpace(pass))
+			}
+		}
+		return Principal{}, ErrUnauthenticated
+	}
 	const prefix = "Bearer "
 	if !strings.HasPrefix(raw, prefix) {
 		return Principal{}, ErrUnauthenticated
@@ -209,7 +220,7 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 		if strings.HasPrefix(path, "/identitytoolkit.googleapis.com/v1/accounts") {
 			return true
 		}
-		if identityToolkitTenantSignUp(path) {
+		if identityToolkitTenantClientPath(path) {
 			return true
 		}
 		// Lab load balancer and CDN edge dataplane (intentional public GET/HEAD).
@@ -232,17 +243,21 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 	}
 }
 
-func identityToolkitTenantSignUp(path string) bool {
+func identityToolkitTenantClientPath(path string) bool {
 	const prefix = "/identitytoolkit.googleapis.com/v1/projects/"
 	const marker = "/tenants/"
-	const suffix = "/accounts:signUp"
-	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
-		return false
+	for _, suffix := range []string{"/accounts:signUp", "/accounts:signInWithPassword"} {
+		if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+			continue
+		}
+		rest := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
+		project, tenant, ok := strings.Cut(rest, marker)
+		if !ok || project == "" || tenant == "" {
+			continue
+		}
+		if !strings.Contains(project, "/") && !strings.Contains(tenant, "/") {
+			return true
+		}
 	}
-	rest := strings.TrimSuffix(strings.TrimPrefix(path, prefix), suffix)
-	project, tenant, ok := strings.Cut(rest, marker)
-	if !ok || project == "" || tenant == "" {
-		return false
-	}
-	return !strings.Contains(project, "/") && !strings.Contains(tenant, "/")
+	return false
 }

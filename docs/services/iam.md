@@ -49,6 +49,8 @@ per-service-account IAM policies are stored on the SA resource name.
 Permissions: `iam.serviceAccounts.*`, `iam.serviceAccountKeys.*`,
 `iam.roles.*`, `iam.workloadIdentityPools.*`, `iam.workloadIdentityPoolProviders.*` on
 `projects/{project}` (custom methods use the same project resource for authz).
+REST service-account `:setIamPolicy` requires a top-level `policy` object; a
+body without `policy` returns HTTP 400 and leaves the stored policy unchanged.
 SA IAM policy documents are keyed by
 `projects/{project}/serviceAccounts/{email}`. Nested SA resources also inherit
 project-level bindings in the lab evaluator. When CRM ancestry is wired

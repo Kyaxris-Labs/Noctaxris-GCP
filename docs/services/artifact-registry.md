@@ -8,7 +8,7 @@ no host `docker.sock` and no nested engine requirement for pull.
 
 **lab** — repository CRUD with label patch and IAM get/set; package and version
 list/get/delete; `files.list` / `tags.list`; Docker Registry V2 ping, monolithic
-blob upload, and manifest get/put.
+blob upload, manifest get/put, and Bearer or HTTP Basic token auth.
 
 ## Wire protocol
 
@@ -32,7 +32,9 @@ REST v1 on `:4588`:
 
 Create body may include `format` (default `DOCKER`), `description`, `labels`, and
 `mode`. PATCH accepts `updateMask` for `description` and `labels`. Colon methods
-use `splitColonAction`.
+use `splitColonAction`. REST `:setIamPolicy` requires a top-level `policy`
+object; a body without `policy` returns HTTP 400 and leaves the stored policy
+unchanged.
 
 ### Registry V2 (same `:4588`)
 
@@ -73,8 +75,12 @@ version, file, and Docker V2 access for that repo without a project-wide grant.
 Create still needs project-level `repositories.create`.
 
 Registry V2 uses the same Bearer principal as v1 (`PrincipalFromContext`) and
-the same repo-then-project EvaluateAny. Root skips IAM. Missing Bearer is `401`
-with `WWW-Authenticate: Bearer`. Denied is `403`.
+the same repo-then-project EvaluateAny. Root skips IAM. `/v2` and `/v2/...`
+routes also accept Docker-style HTTP Basic credentials: username
+`oauth2accesstoken`, `oauth2`, or `_token`, with the lab token as the password.
+A valid Basic credential resolves to the same principal as
+`Authorization: Bearer <token>`. Missing, malformed, or unknown credentials
+return `401` with `WWW-Authenticate: Bearer`. Denied is `403`.
 
 The first path segment of `name` is the project when it matches a CRM project
 row; otherwise the default project is `noctaxris-gcp-local`.
@@ -84,8 +90,8 @@ row; otherwise the default project is `noctaxris-gcp-local`.
 | pull (`GET`/`HEAD` `/v2/`, manifests, blobs, tags list) | `artifactregistry.repositories.downloadArtifacts` or `artifactregistry.dockerimages.get` |
 | push (`POST` uploads, `PUT` blob/manifest) | `artifactregistry.repositories.uploadArtifacts` or `artifactregistry.dockerimages.create` |
 
-`GET /v2/` with a valid Bearer returns `200` on an empty registry (docker login
-ping) when pull is allowed.
+`GET /v2/` with a valid Bearer or Basic credential that has pull permission
+returns `200` on an empty registry (docker login ping).
 
 ## Emulator limits
 

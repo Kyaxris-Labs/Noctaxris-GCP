@@ -545,11 +545,38 @@ func knativeTemplateAnnotations(templateJSON string) map[string]any {
 	md, _ := tpl["metadata"].(map[string]any)
 	ann, _ := md["annotations"].(map[string]any)
 	for k, v := range ann {
-		if k != "" {
-			out[k] = v
+		if k == "" || isLabTemplateField(k) {
+			continue
 		}
+		out[k] = v
 	}
 	return out
+}
+
+func isLabTemplateField(key string) bool {
+	switch key {
+	case "labResponseBody", "labStatusCode", "labDelayMs":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripLabTemplateFields(v any) {
+	tpl, ok := v.(map[string]any)
+	if !ok {
+		return
+	}
+	for _, key := range []string{"labResponseBody", "labStatusCode", "labDelayMs"} {
+		delete(tpl, key)
+	}
+	if md, _ := tpl["metadata"].(map[string]any); md != nil {
+		if ann, _ := md["annotations"].(map[string]any); ann != nil {
+			for _, key := range []string{"labResponseBody", "labStatusCode", "labDelayMs"} {
+				delete(ann, key)
+			}
+		}
+	}
 }
 
 func knativePodSpecFromTemplateJSON(templateJSON string) map[string]any {
