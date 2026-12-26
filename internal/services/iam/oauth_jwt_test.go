@@ -118,6 +118,22 @@ func TestOAuthJWTBearerGrant(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("oauth2/token status=%d body=%s", rec.Code, rec.Body.String())
 	}
+
+	// A token_uri rewritten to the published API host works when its audience
+	// names that same request Host. google-auth still sends the Google audience,
+	// but custom clients and rewritten-key callers may set aud to token_uri.
+	publicAud := "http://api.railmount.example:14706/token"
+	assertion3 := signSAJWT(t, priv, email, cred["private_key_id"], publicAud, now, now.Add(time.Hour))
+	form3 := url.Values{}
+	form3.Set("grant_type", iam.GrantTypeJWTBearer)
+	form3.Set("assertion", assertion3)
+	req = httptest.NewRequest(http.MethodPost, publicAud, strings.NewReader(form3.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	h.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("public-host aud token status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestOAuthJWTBearerGrantOmitsSubLikeGcloud(t *testing.T) {

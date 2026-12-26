@@ -51,7 +51,7 @@ func (h *Handler) oauthJWTBearerToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	saEmail, jwtScopes, err := h.verifySAJWTBearerWithScopes(assertion)
+	saEmail, jwtScopes, err := h.verifySAJWTBearerWithScopes(assertion, oauthRequestHosts(r)...)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Invalid JWT: "+strings.TrimPrefix(err.Error(), "oauth jwt: "))
 		return
@@ -135,7 +135,7 @@ func (h *Handler) verifySAJWTBearer(assertion string) (saEmail string, err error
 	return saEmail, err
 }
 
-func (h *Handler) verifySAJWTBearerWithScopes(assertion string) (saEmail string, scopes []string, err error) {
+func (h *Handler) verifySAJWTBearerWithScopes(assertion string, requestHosts ...string) (saEmail string, scopes []string, err error) {
 	header, claims, signingInput, sig, err := parseCompactJWT(assertion)
 	if err != nil {
 		return "", nil, err
@@ -159,7 +159,7 @@ func (h *Handler) verifySAJWTBearerWithScopes(assertion string) (saEmail string,
 	if !ok || sa.DeletedAt != "" || sa.Disabled || sa.Email != iss {
 		return "", nil, fmt.Errorf("oauth jwt: unknown service account")
 	}
-	if !oauthJWTAudienceOK(claims) {
+	if !oauthJWTAudienceOK(claims, requestHosts...) {
 		return "", nil, fmt.Errorf("oauth jwt: aud not allowed")
 	}
 	now := h.now().UTC()
@@ -304,16 +304,28 @@ func oauthJWTClaimScopes(claims map[string]any) ([]string, error) {
 	return scopes, nil
 }
 
-func oauthJWTAudienceOK(claims map[string]any) bool {
+func oauthRequestHosts(r *http.Request) []string {
+	var hosts []string
+	for _, raw := range []string{r.Host, r.Header.Get("X-Forwarded-Host")} {
+		for _, part := range strings.Split(raw, ",") {
+			if host := strings.TrimSpace(part); host != "" {
+				hosts = append(hosts, host)
+			}
+		}
+	}
+	return hosts
+}
+
+func oauthJWTAudienceOK(claims map[string]any, requestHosts ...string) bool {
 	for _, aud := range claimAudienceList(claims) {
-		if oauthAudienceAllowed(aud) {
+		if oauthAudienceAllowed(aud, requestHosts...) {
 			return true
 		}
 	}
 	return false
 }
 
-func oauthAudienceAllowed(aud string) bool {
+func oauthAudienceAllowed(aud string, requestHosts ...string) bool {
 	aud = strings.TrimSpace(aud)
 	switch aud {
 	case "https://oauth2.googleapis.com/token",
@@ -334,8 +346,38 @@ func oauthAudienceAllowed(aud string) bool {
 	if p != "/token" && p != "/oauth2/token" {
 		return false
 	}
-	// Lab token URIs only (loopback / engine bridge), not arbitrary hosts with /token.
-	return oauthLabAudienceHost(u.Hostname())
+	// A token_uri rewritten to this listener uses the public host:port in its
+	// audience. Accept the request's own host as well as loopback/engine hosts.
+	if oauthLabAudienceHost(u.Hostname()) {
+		return true
+	}
+	for _, requestHost := range requestHosts {
+		if oauthAudienceHostMatches(u.Host, requestHost) {
+			return true
+		}
+	}
+	return false
+}
+
+func oauthAudienceHostMatches(audHost, requestHost string) bool {
+	audHost = strings.TrimSpace(audHost)
+	requestHost = strings.TrimSpace(requestHost)
+	if audHost == "" || requestHost == "" {
+		return false
+	}
+	if strings.EqualFold(audHost, requestHost) {
+		return true
+	}
+	audURL, err := url.Parse("http://" + audHost)
+	if err != nil {
+		return false
+	}
+	reqURL, err := url.Parse("http://" + requestHost)
+	if err != nil {
+		return false
+	}
+	return audURL.Hostname() != "" &&
+		strings.EqualFold(audURL.Hostname(), reqURL.Hostname())
 }
 
 func oauthLabAudienceHost(host string) bool {

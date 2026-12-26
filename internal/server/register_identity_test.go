@@ -339,7 +339,7 @@ func TestIAMUndeleteSignBlobKeysPageAndDisabledGate(t *testing.T) {
 	}
 	signedText, _ := signBody["signedBlob"].(string)
 	signed, _ := base64.StdEncoding.DecodeString(signedText)
-	key, err := jwtutil.LabOIDCPrivateKey()
+	key, err := jwtutil.LabServiceAccountSigningKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,10 +347,20 @@ func TestIAMUndeleteSignBlobKeysPageAndDisabledGate(t *testing.T) {
 	if err := rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, wantSum[:], signed); err != nil {
 		t.Fatalf("signBlob RSA signature: %v body=%#v", err, signBody)
 	}
+	oidcKey, err := jwtutil.LabOIDCPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oidcKey.PublicKey.Equal(&key.PublicKey) {
+		t.Fatal("signBlob key must be distinct from the lab OIDC issuer key")
+	}
+	if err := rsa.VerifyPKCS1v15(&oidcKey.PublicKey, crypto.SHA256, wantSum[:], signed); err == nil {
+		t.Fatal("signBlob signature must not verify with the lab OIDC issuer key")
+	}
 	if _, extra := signBody["signature"]; extra {
 		t.Fatalf("signBlob must not return nonstandard signature field: %#v", signBody)
 	}
-	if signBody["keyId"] != jwtutil.LabOIDCKidForEnv() {
+	if signBody["keyId"] != jwtutil.LabServiceAccountSigningKeyID() {
 		t.Fatalf("signBlob keyId = %#v", signBody["keyId"])
 	}
 
@@ -410,8 +420,11 @@ func TestIAMSignJwtTheatre(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["keyId"] == nil || resp["keyId"] == "" || resp["keyId"] == "lab-none" {
-		t.Fatalf("keyId = %#v", resp["keyId"])
+	if resp["keyId"] != jwtutil.LabServiceAccountSigningKeyID() {
+		t.Fatalf("keyId = %#v want %q", resp["keyId"], jwtutil.LabServiceAccountSigningKeyID())
+	}
+	if resp["keyId"] == jwtutil.LabOIDCKidForEnv() {
+		t.Fatalf("signJwt keyId must not be the lab OIDC issuer kid: %#v", resp["keyId"])
 	}
 	signed, _ := resp["signedJwt"].(string)
 	parts := strings.Split(signed, ".")
@@ -422,8 +435,19 @@ func TestIAMSignJwtTheatre(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := jwtutil.VerifyCompactRS256(signed, jwks); err != nil {
-		t.Fatalf("signedJwt signature verification: %v", err)
+	if _, err := jwtutil.VerifyCompactRS256(signed, jwks); err == nil {
+		t.Fatal("signJwt token must not verify against the lab OIDC JWKS")
+	}
+	saKey, err := jwtutil.LabServiceAccountSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saJWKS, err := jwtutil.MarshalJWKS(&saKey.PublicKey, jwtutil.LabServiceAccountSigningKeyID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jwtutil.VerifyCompactRS256(signed, saJWKS); err != nil {
+		t.Fatalf("signedJwt service-account key verification: %v", err)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {

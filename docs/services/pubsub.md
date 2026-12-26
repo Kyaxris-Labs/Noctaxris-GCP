@@ -50,8 +50,8 @@ message is published to the dead-letter topic and removed from the source subscr
 When `pushConfig.oidcToken.serviceAccountEmail` is set, create/update /
 `modifyPushConfig` require `iam.serviceAccounts.actAs` on that account (or the
 parent project). Push requests then include `Authorization: Bearer <lab JWT>`.
-The lab JWT is RS256-signed with the stable oidc-lab key (jose; not
-`alg=none`) with `aud` = audience (or the push endpoint when audience is empty),
+The lab JWT is RS256-signed with the per-instance oidc-lab key (jose; not
+`alg=none`, persisted under the data root) with `aud` = audience (or the push endpoint when audience is empty),
 and `email` / `sub` = the service account email. This is not Google-signed OIDC.
 Unlike Cloud Scheduler, Pub/Sub returns `oidcToken` on get (API-shaped config).
 Pub/Sub catcher deliveries embed the push `authorization` header value in the

@@ -64,6 +64,17 @@ func TestGenerateIdTokenAuthzClaimsAndAlias(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify generated token: %v", err)
 	}
+	saKey, err := jwtutil.LabServiceAccountSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saJWKS, err := jwtutil.MarshalJWKS(&saKey.PublicKey, jwtutil.LabServiceAccountSigningKeyID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jwtutil.VerifyCompactRS256(resp.Token, saJWKS); err == nil {
+		t.Fatal("generateIdToken token must not verify with the service-account signing key")
+	}
 	if claims["iss"] != "https://accounts.google.com" || claims["aud"] != "https://service.example" {
 		t.Fatalf("claims=%#v", claims)
 	}

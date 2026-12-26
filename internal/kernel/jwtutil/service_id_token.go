@@ -46,7 +46,7 @@ func SignServiceAccountOIDC(email, audience string, now time.Time) (string, erro
 }
 
 // SignServiceAccountIDToken builds an RS256 OIDC ID token for a service account
-// using the stable lab OIDC key. Lifetime is one hour. Audience is required.
+// using the per-instance lab OIDC key. Lifetime is one hour. Audience is required.
 func SignServiceAccountIDToken(opts ServiceAccountIDTokenOptions) (string, error) {
 	audience := strings.TrimSpace(opts.Audience)
 	if audience == "" {

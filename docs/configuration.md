@@ -5,7 +5,7 @@ All settings use the `NOCTAXRIS_GCP_*` prefix.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `NOCTAXRIS_GCP_LISTEN` | `127.0.0.1:4588` | Bind address |
-| `NOCTAXRIS_GCP_DATA_ROOT` | `/var/lib/noctaxris-gcp` | SQLite + object blobs + audit |
+| `NOCTAXRIS_GCP_DATA_ROOT` | `/var/lib/noctaxris-gcp` | SQLite + object blobs + audit + per-instance signing key PEMs (`oidc-lab-key.pem`, `sa-signing-key.pem`, mode 0600) |
 | `NOCTAXRIS_GCP_MASTER_KEY_FILE` | sibling `…-secrets/master.key` | 32-byte ChaCha20-Poly1305 key path (outside data root) |
 | `NOCTAXRIS_GCP_TLS_CERT` | empty | Optional TLS certificate PEM |
 | `NOCTAXRIS_GCP_TLS_KEY` | empty | Optional TLS private key PEM |

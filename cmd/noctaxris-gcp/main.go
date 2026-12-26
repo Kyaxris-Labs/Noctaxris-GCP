@@ -13,6 +13,7 @@ import (
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/config"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/audit"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/jwtutil"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/server"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 )
@@ -42,6 +43,12 @@ func run(args []string) error {
 
 	if err := os.MkdirAll(cfg.DataRoot, 0o700); err != nil {
 		return fmt.Errorf("create data root: %w", err)
+	}
+	if err := jwtutil.ConfigureLabKeyFiles(
+		filepath.Join(cfg.DataRoot, "oidc-lab-key.pem"),
+		filepath.Join(cfg.DataRoot, "sa-signing-key.pem"),
+	); err != nil {
+		return fmt.Errorf("configure lab signing keys: %w", err)
 	}
 
 	masterKeyPath, err := store.ResolveMasterKeyPath(cfg.MasterKeyPath, cfg.DataRoot)

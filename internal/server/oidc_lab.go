@@ -24,7 +24,7 @@ func OIDCLabIssuerURL(apiBase string) string {
 	return base + OIDCLabPath
 }
 
-// SignOIDCLabJWT signs claims with the stable oidc-lab RSA key (RS256 via jose).
+// SignOIDCLabJWT signs claims with the per-instance oidc-lab RSA key (RS256 via jose).
 func SignOIDCLabJWT(claims map[string]any) (string, error) {
 	return jwtutil.SignLabOIDCRS256(claims)
 }

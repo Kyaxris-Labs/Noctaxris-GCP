@@ -80,9 +80,11 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   `generateAccessToken`, STS exchange, metadata token mint, Cloud Build nested
   step identity, or interservice dispatch via `labtoken.Mint` for
   Scheduler/Tasks/Eventarc). IAM Credentials `generateIdToken` and metadata
-  `/identity` mint RS256 OIDC ID tokens signed with the lab OIDC key; they are
-  not stored in `access_tokens`. CreateKey returns RSA PEM credentials and does
-  not register the PEM as a Bearer.
+  `/identity` mint RS256 OIDC ID tokens signed with the per-instance lab OIDC
+  key; they are not stored in `access_tokens`. CreateKey returns RSA PEM
+  credentials and does not register the PEM as a Bearer. IAM Credentials
+  `signBlob` and `signJwt` use a separate per-instance service-account signing
+  key (`keyId` `lab-sa-signing-key`) that is not published in the lab OIDC JWKS.
 - Tokens minted with explicit OAuth scopes (`generateAccessToken`, OAuth JWT
   bearer request `scope` or JWT `scope` claim, STS `scope`) persist their
   normalized scope list in SQLite and are enforced centrally after bearer
@@ -130,9 +132,10 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   handler, which evaluates bucket `allUsers` IAM and returns `401` unless the
   public binding grants the requested permission. Writes and IAM edits still
   require Bearer.
-- Pub/Sub push OIDC mints RS256 lab JWTs with the oidc-lab key (`alg=none`
-  rejected; `kid` is `noctaxris-gcp-oidc-lab`, or `lab-oidc-key` with
-  `NOCTAXRIS_GCP_STRIP_PRODUCT=1`); see [services/pubsub.md](services/pubsub.md).
+- Pub/Sub push OIDC mints RS256 lab JWTs with the per-instance oidc-lab key
+  (`alg=none` rejected; `kid` is `noctaxris-gcp-oidc-lab`, or `lab-oidc-key` with
+  `NOCTAXRIS_GCP_STRIP_PRODUCT=1`). The key is generated per instance and
+  persisted under the data root; see [services/pubsub.md](services/pubsub.md).
 - Public paths (Bearer skipped):
   - Ops probes: `/_noctaxris-gcp/health`, `/_noctaxris-gcp/ready`, `/_noctaxris-gcp/version` by default. With `NOCTAXRIS_GCP_STRIP_PRODUCT=1`, only `/_lab/health`, `/_lab/ready`, `/_lab/version` are public and registered; the product trio is absent (404)
   - Lab HTTP catcher `POST`/`GET` `/_noctaxris-gcp/http-catcher`, its
@@ -327,6 +330,12 @@ The pair shipped in `docker/.env.example` is refused when listen is non-loopback
 
 - Master key file defaults to a sibling path outside the data root
   (`…/noctaxris-gcp-secrets/master.key`).
+- The lab OIDC issuer RSA 2048 key (`oidc-lab-key.pem`) and IAM Credentials
+  service-account signing RSA 2048 key (`sa-signing-key.pem`) are generated per
+  instance with `crypto/rand`, stored under the data root with mode `0600`, and
+  persisted across restart. No signing key is embedded in the image. The
+  service-account signing key id `lab-sa-signing-key` is never published in the
+  lab OIDC JWKS.
 - ChaCha20-Poly1305 seals SA private keys, secret payloads, and KMS key material.
 - Compose mounts a dedicated secrets volume and runs the API with `read_only: true`.
 

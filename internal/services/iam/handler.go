@@ -583,8 +583,9 @@ func (h *Handler) undeleteServiceAccount(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, saJSON(restored))
 }
 
-// signBlob signs the caller-supplied payload with the lab OIDC RSA key and
-// returns the IAM Credentials projects.serviceAccounts.signBlob response.
+// signBlob signs the caller-supplied payload with the separate lab
+// service-account signing RSA key (not published in the OIDC JWKS) and returns
+// the IAM Credentials projects.serviceAccounts.signBlob response.
 func (h *Handler) signBlob(w http.ResponseWriter, r *http.Request, projectResource string, sa store.ServiceAccount) {
 	saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", sa.ProjectID, sa.Email)
 	p, ok := h.principal(r)
@@ -634,12 +635,12 @@ func (h *Handler) signBlob(w http.ResponseWriter, r *http.Request, projectResour
 			return
 		}
 	}
-	key, err := jwtutil.LabOIDCPrivateKey()
+	key, err := jwtutil.LabServiceAccountSigningKey()
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	kid := jwtutil.LabOIDCKidForEnv()
+	kid := jwtutil.LabServiceAccountSigningKeyID()
 	sum := sha256.Sum256(raw)
 	sigBytes, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 	if err != nil {
@@ -653,8 +654,9 @@ func (h *Handler) signBlob(w http.ResponseWriter, r *http.Request, projectResour
 	})
 }
 
-// signJwt signs the serialized JWT payload claims with the lab OIDC RSA key.
-// Shape matches IAM Credentials projects.serviceAccounts.signJwt.
+// signJwt signs the serialized JWT payload claims with the separate lab
+// service-account signing RSA key (not published in the OIDC JWKS). Shape
+// matches IAM Credentials projects.serviceAccounts.signJwt.
 func (h *Handler) signJwt(w http.ResponseWriter, r *http.Request, projectResource string, sa store.ServiceAccount) {
 	saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", sa.ProjectID, sa.Email)
 	p, ok := h.principal(r)
@@ -712,12 +714,12 @@ func (h *Handler) signJwt(w http.ResponseWriter, r *http.Request, projectResourc
 			return
 		}
 	}
-	key, err := jwtutil.LabOIDCPrivateKey()
+	key, err := jwtutil.LabServiceAccountSigningKey()
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	kid := jwtutil.LabOIDCKidForEnv()
+	kid := jwtutil.LabServiceAccountSigningKeyID()
 	signed, err := jwtutil.SignRS256([]byte(payload), key, kid)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())

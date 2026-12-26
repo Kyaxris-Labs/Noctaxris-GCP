@@ -1,21 +1,29 @@
 package jwtutil
 
 import (
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
 
-// LabOIDCKid is the stable key id published by the lab oidc-lab JWKS.
+// LabOIDCKid is the key id published by the per-instance lab oidc-lab JWKS.
 const LabOIDCKid = "noctaxris-gcp-oidc-lab"
 
 // LabOIDCKidStrip is the lab-generic key id used when product branding is stripped.
 const LabOIDCKidStrip = "lab-oidc-key"
+
+const labServiceAccountSigningKeyID = "lab-sa-signing-key"
+
+const labRSAKeyBits = 2048
 
 // LabOIDCKidForStrip returns the kid for the requested branding mode.
 func LabOIDCKidForStrip(strip bool) string {
@@ -35,57 +43,256 @@ func LabOIDCKidForEnv() string {
 	return labOIDCKid()
 }
 
-// labOIDCPrivateKeyPEM is a fixed in-process RSA key for lab OIDC / push tokens.
-const labOIDCPrivateKeyPEM = `-----BEGIN RSA PRIVATE KEY-----
-MIIEpAIBAAKCAQEAyZPcBwc0jZyoaEvE3Irp0Aaismc+PzVkz8J0viX7jIjSqA4r
-MRy68gJlduMnOcxKFre/SJodEvDvUi/yl7EmcC2AAtxeRnJSsHmKcoSs5nwSg2YO
-2t3rzj2vxVrzGsUkDHlYhpwwtbd1pO0w/MmTBGgZz/VjmmPgjcTqxY+d3V0PwnCK
-FxvaXNuc0edaBa5y2W1OTtd8sDO1YGMgPQP2aiGEiqqKIkChY3/zD3DZtUzCLiA6
-LW8U3T9pMs4uc87CnnX/Y31go6Sq+oL8ZLeG+jrbPqzx2/QqMEDKZhCRT0lrAAEN
-ezqXy9QhodyQlLbC+NOAxxqra9Rlth6YvoUeaQIDAQABAoIBABLxd8BwqhIoJ4q2
-8CGlAP22hJdNF4RGJsVVf2DCiLC3cksucFsAWbCA5CXM3rSnoPYglMkkXoNsq/jm
-c57+HArNDoDLp8++p6GuUldFEPXksV1de8Y6tmcef0RbMd8RVBFuB+aNNWX7qdfI
-HeNA/YrGTlgE4LQzcE4HtDkWWt4LWXRqV0oBDh3yA+8YDqEY+pyXR5506YFQJ4JM
-y3/NB7wayarKeOMvyZQ6REfwsdG6o6yYj8/85flDjRS9iaM9Y9XQ8CCZZJrB8b/A
-3YWZEyy6wKgHI1IC1Q5OLTPFBxcKT999/s+aKGBFmPO5yEy7hQ7d8FeTUPYRxIYc
-Rq6LiKcCgYEA+KTuchwcKEh/OxGTQ6XOKSERVgsJA/Tt+gIxKHBlor9QB9ivUzFn
-HTytjm0YjOdEqorBwgaXLEovv311ZSOC3FWEUwNc3R8fSc9d7j1Svx+DPa7G1Bl4
-ae96rzXiAo/wmCsIb/Bn43olF0O6kL9L7TiLIpG0+UND4I0hyfZGb1sCgYEAz4p5
-0EAYbfIFhvEQuhHxFDit0akk11Aw4UO0bqPsf2rI0rTfDY4RJgt90bPWoxCksovI
-wFRe2unGP9j/tTnApjc7e83AGWD1gSG5qEM0VnEe/RyE9FGeGk7CGEDKumOmGVRg
-m9AvR8dL9v3FuJhmB2ZcbAderTeBSgXy0dZ8eIsCgYEAsi/QSapna174/uXLeXE7
-WzI9cEIcRd+jI8WqYOabj5Q20Eiy7JW85bD0V9tK+r9J8EXcMSXz9GN98GcCWGao
-gyot2CfSxwxkqcqX8AG2aQ02SmAUUS+noZNjgmjE/T0WGJbORxor+VMxfYimDNFq
-oighXba50OAppqS9kDSTqX0CgYEAitgVTmDS9xrm37P+gLzoD6MrhgwmfXVEfi+R
-UkOQQF3sJCqk3qigiFc/wT8S5NyJknk5wJGxM7sZyjUePNt6Krjgrp6jWVcoZ09s
-qUjshrf/B05BFEJWBzuRVjBib/eic2ejihnox5hpFcAIusoZ1/F++zai/DcZ46+/
-FurrMqkCgYBo/Po7fjpyVjYwAOue8TOByzzu2+8SfQnreaFFXM9S1g3l6uALemKH
-qHdxLP3dGLbHUK9c/f3XVy2EWnjw24Dk7lmVdNJPr/5gg/jCi4hzp7RTGImZ5rmy
-oF3IzvPPtfypNh/Ex7VO8n4XYEzR1T3emupnFYE3mO6N8ImlOpYFjQ==
------END RSA PRIVATE KEY-----`
+// LabServiceAccountSigningKeyID returns the key id reported by IAM Credentials
+// signBlob/signJwt. The backing key is separate from the lab OIDC issuer key
+// and is never published in the lab OIDC JWKS.
+func LabServiceAccountSigningKeyID() string {
+	return labServiceAccountSigningKeyID
+}
 
-var (
-	labOIDCKeyOnce sync.Once
-	labOIDCKey     *rsa.PrivateKey
-	labOIDCKeyErr  error
-)
+type labKeyStore struct {
+	mu                 sync.Mutex
+	oidcKey            *rsa.PrivateKey
+	serviceAccountKey  *rsa.PrivateKey
+	oidcPath           string
+	serviceAccountPath string
+}
 
-// LabOIDCPrivateKey returns the stable lab OIDC RSA signing key.
-func LabOIDCPrivateKey() (*rsa.PrivateKey, error) {
-	labOIDCKeyOnce.Do(func() {
-		block, _ := pem.Decode([]byte(labOIDCPrivateKeyPEM))
-		if block == nil {
-			labOIDCKeyErr = x509.ErrUnsupportedAlgorithm
-			return
-		}
-		key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+var labKeys labKeyStore
+
+// ConfigureLabKeyFiles configures persistent RSA signing key files for the
+// process. Existing PKCS#1 or PKCS#8 RSA PEM files are loaded and normalized to
+// mode 0600. Missing files are generated with crypto/rand (RSA 2048) and
+// persisted atomically. An existing invalid file fails closed instead of being
+// replaced. Passing two empty paths resets the process to lazy in-memory keys.
+func ConfigureLabKeyFiles(oidcPath, saSignPath string) error {
+	oidcPath = strings.TrimSpace(oidcPath)
+	saSignPath = strings.TrimSpace(saSignPath)
+	labKeys.mu.Lock()
+	defer labKeys.mu.Unlock()
+	if oidcPath == "" && saSignPath == "" {
+		labKeys.oidcKey = nil
+		labKeys.serviceAccountKey = nil
+		labKeys.oidcPath = ""
+		labKeys.serviceAccountPath = ""
+		return nil
+	}
+	if oidcPath == "" || saSignPath == "" {
+		return fmt.Errorf("jwt: both lab OIDC and service-account signing key paths are required")
+	}
+	oidcAbs, err := filepath.Abs(oidcPath)
+	if err != nil {
+		return fmt.Errorf("jwt: resolve lab OIDC signing key path: %w", err)
+	}
+	saAbs, err := filepath.Abs(saSignPath)
+	if err != nil {
+		return fmt.Errorf("jwt: resolve service-account signing key path: %w", err)
+	}
+	if oidcAbs == saAbs {
+		return fmt.Errorf("jwt: lab OIDC and service-account signing keys must use distinct files")
+	}
+	oidcKey, err := loadOrCreateRSAKeyFile(oidcPath, "lab OIDC signing key")
+	if err != nil {
+		return err
+	}
+	saKey, err := loadOrCreateRSAKeyFile(saSignPath, "service-account signing key")
+	if err != nil {
+		return err
+	}
+	if oidcKey.PublicKey.Equal(&saKey.PublicKey) {
+		return fmt.Errorf("jwt: lab OIDC and service-account signing keys must be distinct")
+	}
+	labKeys.oidcKey = oidcKey
+	labKeys.serviceAccountKey = saKey
+	labKeys.oidcPath = oidcPath
+	labKeys.serviceAccountPath = saSignPath
+	return nil
+}
+
+func labOIDCPrivateKeyLocked() (*rsa.PrivateKey, error) {
+	if labKeys.oidcKey != nil {
+		return labKeys.oidcKey, nil
+	}
+	if labKeys.oidcPath != "" {
+		key, err := loadOrCreateRSAKeyFile(labKeys.oidcPath, "lab OIDC signing key")
 		if err != nil {
-			labOIDCKeyErr = err
-			return
+			return nil, err
 		}
-		labOIDCKey = key
-	})
-	return labOIDCKey, labOIDCKeyErr
+		labKeys.oidcKey = key
+		return key, nil
+	}
+	key, err := generateLabRSAKey("lab OIDC signing key")
+	if err != nil {
+		return nil, err
+	}
+	labKeys.oidcKey = key
+	return key, nil
+}
+
+func labServiceAccountSigningKeyLocked() (*rsa.PrivateKey, error) {
+	if labKeys.serviceAccountKey != nil {
+		return labKeys.serviceAccountKey, nil
+	}
+	if labKeys.serviceAccountPath != "" {
+		key, err := loadOrCreateRSAKeyFile(labKeys.serviceAccountPath, "service-account signing key")
+		if err != nil {
+			return nil, err
+		}
+		labKeys.serviceAccountKey = key
+		return key, nil
+	}
+	key, err := generateLabRSAKey("service-account signing key")
+	if err != nil {
+		return nil, err
+	}
+	labKeys.serviceAccountKey = key
+	return key, nil
+}
+
+// LabOIDCPrivateKey returns the lab OIDC RSA signing key. When no persistent
+// key files are configured, a random RSA 2048 key is generated lazily once per
+// process. The key survives restart only when ConfigureLabKeyFiles persisted it.
+func LabOIDCPrivateKey() (*rsa.PrivateKey, error) {
+	labKeys.mu.Lock()
+	defer labKeys.mu.Unlock()
+	return labOIDCPrivateKeyLocked()
+}
+
+// LabServiceAccountSigningKey returns the RSA signing key used by IAM
+// Credentials signBlob/signJwt. It is distinct from the lab OIDC issuer key and
+// is never published in the lab OIDC JWKS. When no persistent key files are
+// configured, a random RSA 2048 key is generated lazily once per process.
+func LabServiceAccountSigningKey() (*rsa.PrivateKey, error) {
+	labKeys.mu.Lock()
+	defer labKeys.mu.Unlock()
+	return labServiceAccountSigningKeyLocked()
+}
+
+func generateLabRSAKey(label string) (*rsa.PrivateKey, error) {
+	key, err := rsa.GenerateKey(rand.Reader, labRSAKeyBits)
+	if err != nil {
+		return nil, fmt.Errorf("jwt: generate %s: %w", label, err)
+	}
+	if err := key.Validate(); err != nil {
+		return nil, fmt.Errorf("jwt: validate %s: %w", label, err)
+	}
+	return key, nil
+}
+
+func loadOrCreateRSAKeyFile(path, label string) (*rsa.PrivateKey, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("jwt: read %s file %s: %w", label, path, err)
+		}
+		key, err := generateLabRSAKey(label)
+		if err != nil {
+			return nil, err
+		}
+		if err := writeRSAKeyFileAtomic(path, key, label); err != nil {
+			return nil, err
+		}
+		return key, nil
+	}
+	if err := ensureLabKeyFileMode(path, label); err != nil {
+		return nil, err
+	}
+	return parseRSAKeyPEM(data, label, path)
+}
+
+func parseRSAKeyPEM(data []byte, label, path string) (*rsa.PrivateKey, error) {
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, fmt.Errorf("jwt: %s file %s: no PEM block", label, path)
+	}
+	var key *rsa.PrivateKey
+	switch block.Type {
+	case "RSA PRIVATE KEY":
+		parsed, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("jwt: %s file %s: parse PKCS#1 RSA key: %w", label, path, err)
+		}
+		key = parsed
+	case "PRIVATE KEY":
+		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("jwt: %s file %s: parse PKCS#8 key: %w", label, path, err)
+		}
+		rsaKey, ok := parsed.(*rsa.PrivateKey)
+		if !ok {
+			return nil, fmt.Errorf("jwt: %s file %s: PKCS#8 key is not RSA", label, path)
+		}
+		key = rsaKey
+	default:
+		return nil, fmt.Errorf("jwt: %s file %s: unsupported PEM type %q", label, path, block.Type)
+	}
+	if err := key.Validate(); err != nil {
+		return nil, fmt.Errorf("jwt: %s file %s: invalid RSA key: %w", label, path, err)
+	}
+	return key, nil
+}
+
+func writeRSAKeyFileAtomic(path string, key *rsa.PrivateKey, label string) error {
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return fmt.Errorf("jwt: encode %s: %w", label, err)
+	}
+	data := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("jwt: create %s directory %s: %w", label, dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return fmt.Errorf("jwt: create temp %s file: %w", label, err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("jwt: chmod temp %s file: %w", label, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return fmt.Errorf("jwt: write temp %s file: %w", label, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("jwt: sync temp %s file: %w", label, err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("jwt: close temp %s file: %w", label, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("jwt: persist %s file %s: %w", label, path, err)
+	}
+	if err := ensureLabKeyFileMode(path, label); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ensureLabKeyFileMode(path, label string) error {
+	if runtime.GOOS == "windows" {
+		_ = os.Chmod(path, 0o600)
+		return nil
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("jwt: chmod %s file %s to 0600: %w", label, path, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("jwt: stat %s file %s: %w", label, path, err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("jwt: %s file %s is not private (mode %04o)", label, path, info.Mode().Perm())
+	}
+	return nil
 }
 
 // SignLabOIDCRS256 signs claims with the lab OIDC RSA key (RS256, kid set).

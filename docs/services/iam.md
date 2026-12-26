@@ -141,16 +141,18 @@ Delete is soft-delete (`deleted_at`); `:undelete` restores the account and its
 keys. List/get skip soft-deleted rows.
 
 `signBlob` accepts `bytesToSign` or `payload` (base64). It signs the bytes
-with the lab OIDC RSA key (PKCS#1 v1.5, SHA-256), returning
-`keyId` (the active lab OIDC key id), and `signedBlob` as base64. The signature
-is verifiable with the JWKS from `GET /_noctaxris-gcp/oidc-lab/.well-known/jwks.json`.
-Google's production key id and certificate chain are not modeled.
+with a per-instance RSA service-account signing key (PKCS#1 v1.5, SHA-256),
+returning `keyId` `lab-sa-signing-key` and `signedBlob` as base64. The
+signature is verifiable with the public half of that key, not with the lab
+OIDC JWKS from `GET /_noctaxris-gcp/oidc-lab/.well-known/jwks.json`. Google's
+production key id and certificate chain are not modeled.
 
 `signJwt` accepts IAM Credentials-shaped body `{"payload":"<json claims>"}`.
-It signs the payload with the lab OIDC RSA key as an RS256 compact JWT and
-returns `keyId` plus `signedJwt`. If `exp` is present it must be an integer unix
-timestamp not in the past and within 12 hours (same bound as the official
-Credentials API).
+It signs the payload with the same separate service-account signing key as an
+RS256 compact JWT and returns `keyId` `lab-sa-signing-key` plus `signedJwt`.
+The token is not verifiable against the lab OIDC issuer JWKS. If `exp` is
+present it must be an integer unix timestamp not in the past and within 12
+hours (same bound as the official Credentials API).
 
 `generateAccessToken` matches IAM Credentials shape: required `scope[]` (a
 JSON array or single string), optional `lifetime` (Duration ending in `s`,
@@ -166,8 +168,8 @@ persisted and enforced on API calls (see
 `organizationNumberIncluded` (adds numeric `google.organization_number`, or
 `null` when the SA's project has no organization ancestor; emulator org slugs
 use a deterministic numeric value), and optional `delegates` (accepted, not
-enforced). It returns `{"token":"<RS256 JWT>"}` signed with the lab OIDC key:
-`iss=https://accounts.google.com`, `iat`/`exp` one hour apart, `aud` as
+enforced). It returns `{"token":"<RS256 JWT>"}` signed with the per-instance
+lab OIDC key: `iss=https://accounts.google.com`, `iat`/`exp` one hour apart, `aud` as
 requested, and `sub`/`azp` set to the service account unique ID. Verify it with
 `GET /_noctaxris-gcp/oidc-lab/.well-known/jwks.json`. Project may be `-`
 (Credentials-style) or a concrete project id for emulator compatibility.
@@ -273,11 +275,12 @@ Bind that principal on CRM/IAM policies using the literal member string
 `/_noctaxris-gcp/oidc-lab/.well-known/openid-configuration` and
 `/_noctaxris-gcp/oidc-lab/.well-known/jwks.json` (public; no Bearer). Issuer
 is `http://{host}/_noctaxris-gcp/oidc-lab` from the request host (Compose uses
-the container bind). There is no token-mint route; sign RS256 JWTs with the stable lab JWKS key
-(see `go test ./internal/server/ -run OIDC` for a working pattern). Point a WIF
-provider `issuerUri` at that issuer (loopback `:4588` or your publish address)
-and set `NOCTAXRIS_GCP_STS_VERIFY=1` for end-to-end exchange without an
-external IdP.
+the container bind). There is no token-mint route. The lab OIDC issuer key is a
+random RSA 2048 key generated per instance and persisted under the data root
+as `oidc-lab-key.pem` (mode 0600) so tokens survive process restart. Point a
+WIF provider `issuerUri` at that issuer (loopback `:4588` or your publish
+address) and set `NOCTAXRIS_GCP_STS_VERIFY=1` for end-to-end exchange without
+an external IdP.
 
 List keys accepts `pageSize` (default 100, max 100) and `pageToken` (integer
 offset); responses may include `nextPageToken`.
@@ -290,10 +293,10 @@ Create service account fails with `FAILED_PRECONDITION` when
 - STS OIDC verify is opt-in (`NOCTAXRIS_GCP_STS_VERIFY=1`); default theatre accepts any non-empty `subject_token`.
 - Verify fetches JWKS/discovery only via `httpegress` (lab-local `:4588` or egress + exact allowlist); no arbitrary issuer SSRF. Discovery `jwks_uri` is honored only at `{issuerUri}/.well-known/jwks.json`.
 - Verify accepts RS256 only; `aud` must match the provider resource name (with or without `//iam.googleapis.com/` prefix) plus stored `oidc.allowedAudiences`.
-- `oidc-lab` is discovery/JWKS only (no mint); anyone who can reach the JWKS can sign lab JWTs when verify uses that issuer; external issuers still need egress + exact allowlist when not on loopback oidc-lab.
+- `oidc-lab` is discovery/JWKS only (no mint). The OIDC issuer key is generated per instance and persisted under the data root, so it is not embedded in the image and cannot be recovered from the public JWKS. External issuers still need egress + exact allowlist when not on loopback oidc-lab.
 - `generateAccessToken` mints a lab Bearer token for the target SA; explicit scopes are persisted and enforced on HTTP and mapped gRPC APIs. Unscoped legacy tokens remain full-access.
-- `generateIdToken` signs with the lab OIDC RSA key (not Google's production certs); `delegates` are accepted but not enforced, and the organization number for slug-named lab orgs is deterministic rather than a real numeric org id.
-- `signBlob` and `signJwt` sign with the lab OIDC RSA key (PKCS#1 v1.5 / RS256), not Google's production signing keys or certificate chain.
+- `generateIdToken` signs with the per-instance lab OIDC RSA key (not Google's production certs); `delegates` are accepted but not enforced, and the organization number for slug-named lab orgs is deterministic rather than a real numeric org id.
+- `signBlob` and `signJwt` sign with a separate per-instance RSA service-account signing key (`keyId` `lab-sa-signing-key`, PKCS#1 v1.5 / RS256), persisted under the data root as `sa-signing-key.pem` (mode 0600). That key is not published in the lab OIDC JWKS and its tokens do not verify against the OIDC issuer JWKS. Neither key is Google's production signing key or certificate chain.
 - Credentials-bearing calls accept `access_token` as a query parameter in addition to `Authorization: Bearer`, and the Bearer scheme is matched case-insensitively.
 - Soft-delete has no 30-day purge timer; rows remain until process data is wiped.
 - CreateKey emits real RSA PKCS#8 PEM in credentials JSON; access tokens come from the JWT bearer grant (or `generateAccessToken`), not from using the PEM as a Bearer.
