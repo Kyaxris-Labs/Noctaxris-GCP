@@ -107,6 +107,12 @@ func TestIsPublicPath(t *testing.T) {
 	if !authn.IsPublicPath("/_noctaxris-gcp/http-catcher/push", false) {
 		t.Fatal("http-catcher accept prefix should be public")
 	}
+	if !authn.IsPublicPath("/deliveries", false) || !authn.IsPublicPath("/deliveries/hook", false) {
+		t.Fatal("deliveries alias should be public")
+	}
+	if authn.IsPublicPath("/deliveries/../v1/projects", false) {
+		t.Fatal("deliveries path traversal must not skip auth")
+	}
 	if !authn.IsPublicPath("/identitytoolkit.googleapis.com/v1/accounts:signUp", false) {
 		t.Fatal("Identity Toolkit client paths should be public")
 	}
@@ -206,5 +212,36 @@ func TestIsPublicPath(t *testing.T) {
 	}
 	if authn.IsInactiveHealthPath("/_lab/health", true) {
 		t.Fatal("active lab health must not be inactive")
+	}
+}
+
+func TestIsPublicPathStripProductNeutralRoutes(t *testing.T) {
+	if authn.IsPublicPath("/_noctaxris-gcp/http-catcher", true) ||
+		authn.IsPublicPath("/_noctaxris-gcp/http-catcher/push", true) {
+		t.Fatal("product http-catcher must not be public when strip is on")
+	}
+	if !authn.IsPublicPath("/_lab/http-catcher", true) ||
+		!authn.IsPublicPath("/_lab/http-catcher/push", true) {
+		t.Fatal("lab http-catcher must stay public when strip is on")
+	}
+	if !authn.IsPublicPath("/deliveries", true) || !authn.IsPublicPath("/deliveries/push", true) {
+		t.Fatal("deliveries alias must stay public when strip is on")
+	}
+	if authn.IsPublicPath("/_noctaxris-gcp/oidc-lab/.well-known/jwks.json", true) {
+		t.Fatal("product oidc-lab discovery must not be public when strip is on")
+	}
+	if !authn.IsPublicPath("/_lab/oidc-lab/.well-known/jwks.json", true) {
+		t.Fatal("lab oidc-lab discovery must stay public when strip is on")
+	}
+	if !authn.IsInactiveStripPath("/_noctaxris-gcp/http-catcher", true) ||
+		!authn.IsInactiveStripPath("/_noctaxris-gcp/oidc-lab/.well-known/openid-configuration", true) {
+		t.Fatal("product public aliases should be inactive when strip is on")
+	}
+	if authn.IsInactiveStripPath("/_lab/http-catcher", true) ||
+		authn.IsInactiveStripPath("/deliveries", true) {
+		t.Fatal("neutral public aliases must stay active when strip is on")
+	}
+	if authn.IsInactiveStripPath("/_noctaxris-gcp/http-catcher", false) {
+		t.Fatal("product http-catcher must stay active when strip is off")
 	}
 }

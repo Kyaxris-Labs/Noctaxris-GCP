@@ -119,7 +119,11 @@ func (s *Server) registerREST() {
 	s.mux.HandleFunc(healthPath, s.handleHealth)
 	s.mux.HandleFunc(readyPath, s.handleReady)
 	s.mux.HandleFunc(versionPath, s.handleVersion)
-	for _, catcher := range []string{httpegress.LabHTTPCatcherPath, httpegress.LabHTTPCatcherAliasPath} {
+	catchers := []string{httpegress.LabHTTPCatcherAliasPath, httpegress.LabDeliveriesPath}
+	if !s.cfg.StripProduct {
+		catchers = append([]string{httpegress.LabHTTPCatcherPath}, catchers...)
+	}
+	for _, catcher := range catchers {
 		s.mux.HandleFunc("GET "+catcher, s.handleHTTPCatcherDump)
 		s.mux.HandleFunc("POST "+catcher, s.handleHTTPCatcherAccept)
 		s.mux.HandleFunc("POST "+catcher+"/{rest...}", s.handleHTTPCatcherAccept)
@@ -149,11 +153,15 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHTTPCatcherDump(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{"deliveries": store.ListHTTPCatcherDeliveries()})
 }
 
 func (s *Server) handleHTTPCatcherAccept(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	body, err := io.ReadAll(io.LimitReader(r.Body, catcherMaxBody+1))
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusInvalidArgument, "read body")
@@ -218,7 +226,7 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		if authn.IsInactiveHealthPath(r.URL.Path, s.cfg.StripProduct) {
+		if authn.IsInactiveStripPath(r.URL.Path, s.cfg.StripProduct) {
 			http.NotFound(w, r)
 			return
 		}

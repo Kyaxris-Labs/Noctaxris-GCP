@@ -360,7 +360,8 @@ func (s *Server) handleComputeMetadata(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Metadata-Flavor", "Google")
 	numValue, _ := strconv.ParseInt(projectNumber, 10, 64)
 	instanceID := strconv.FormatInt(numValue*1000+1, 10)
-	hostname := "noctaxris-gcp-runtime.c." + project + ".internal"
+	instanceName := s.computeMetadataInstanceName()
+	hostname := instanceName + ".c." + project + ".internal"
 	zone := "projects/" + projectNumber + "/zones/us-central1-a"
 	machineType := "projects/" + projectNumber + "/machineTypes/e2-medium"
 	network := "projects/" + projectNumber + "/networks/default"
@@ -375,7 +376,7 @@ func (s *Server) handleComputeMetadata(w http.ResponseWriter, r *http.Request) {
 		case "":
 			writeJSON(w, http.StatusOK, map[string]any{
 				"instance": map[string]any{
-					"id": instanceID, "name": "noctaxris-gcp-runtime", "hostname": hostname,
+					"id": instanceID, "name": instanceName, "hostname": hostname,
 					"zone": zone, "machine-type": machineType,
 				},
 				"project": map[string]any{"project-id": project, "numeric-project-id": projectNumber},
@@ -383,7 +384,7 @@ func (s *Server) handleComputeMetadata(w http.ResponseWriter, r *http.Request) {
 			return
 		case "instance":
 			writeJSON(w, http.StatusOK, map[string]any{
-				"id": instanceID, "name": "noctaxris-gcp-runtime", "hostname": hostname,
+				"id": instanceID, "name": instanceName, "hostname": hostname,
 				"zone": zone, "machine-type": machineType,
 				"attributes":         map[string]any{},
 				"network-interfaces": map[string]any{"0": map[string]any{"network": network, "ip": "10.128.0.2"}},
@@ -433,7 +434,7 @@ func (s *Server) handleComputeMetadata(w http.ResponseWriter, r *http.Request) {
 	case path == "instance/id":
 		writeText(instanceID)
 	case path == "instance/name":
-		writeText("noctaxris-gcp-runtime")
+		writeText(instanceName)
 	case path == "instance/hostname":
 		writeText(hostname)
 	case path == "instance/zone":
@@ -493,6 +494,13 @@ func (s *Server) handleComputeMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) computeMetadataInstanceName() string {
+	if s.cfg.StripProduct {
+		return "compute-runtime"
+	}
+	return "noctaxris-gcp-runtime"
+}
+
 func (s *Server) handleComputeMetadataIdentity(w http.ResponseWriter, r *http.Request, project, projectNumber, email string) {
 	if !metadataTokenMintAllowed(r) {
 		gcperrors.PermissionDenied(w, "metadata identity mint requires link-local peer")
@@ -532,7 +540,7 @@ func (s *Server) handleComputeMetadataIdentity(w http.ResponseWriter, r *http.Re
 			"project_number":              n,
 			"zone":                        "us-central1-a",
 			"instance_id":                 strconv.FormatInt(n*1000+1, 10),
-			"instance_name":               "noctaxris-gcp-runtime",
+			"instance_name":               s.computeMetadataInstanceName(),
 			"instance_creation_timestamp": int64(1700000000),
 			"instance_confidentiality":    0,
 		}

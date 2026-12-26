@@ -220,9 +220,27 @@ func IsInactiveHealthPath(raw string, stripProduct bool) bool {
 	}
 }
 
+// IsInactiveStripPath reports product-prefixed public paths that must 404
+// without auth when stripProduct is on, plus inactive ops probe aliases.
+func IsInactiveStripPath(raw string, stripProduct bool) bool {
+	if IsInactiveHealthPath(raw, stripProduct) {
+		return true
+	}
+	if !stripProduct || raw == "" {
+		return false
+	}
+	path := urlpath.Clean(raw)
+	if path == "/_noctaxris-gcp/http-catcher" || strings.HasPrefix(path, "/_noctaxris-gcp/http-catcher/") {
+		return true
+	}
+	return strings.HasPrefix(path, "/_noctaxris-gcp/oidc-lab/.well-known/")
+}
+
 // IsPublicPath reports whether path skips authentication.
 // When stripProduct is true, only /_lab/health|ready|version are public for ops probes;
-// product /_noctaxris-gcp/health|ready|version are not. Other public routes are unchanged.
+// product /_noctaxris-gcp/health|ready|version are not. Product-prefixed public
+// catcher and oidc-lab discovery/JWKS routes are not public with stripProduct;
+// their neutral /_lab/... aliases and /deliveries stay public.
 // The path is cleaned first so prefix checks cannot be bypassed with /cdn/../… or /lb/../….
 func IsPublicPath(raw string, stripProduct bool) bool {
 	if raw == "" {
@@ -246,9 +264,12 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 	default:
 		// Lab HTTP catcher accept + dump (Pub/Sub / Eventarc / Scheduler / Tasks theatre).
 		if path == "/_noctaxris-gcp/http-catcher" || strings.HasPrefix(path, "/_noctaxris-gcp/http-catcher/") {
-			return true
+			return !stripProduct
 		}
 		if path == "/_lab/http-catcher" || strings.HasPrefix(path, "/_lab/http-catcher/") {
+			return true
+		}
+		if path == "/deliveries" || strings.HasPrefix(path, "/deliveries/") {
 			return true
 		}
 		// Identity Toolkit client auth methods (Firebase Auth emulator shape).
@@ -272,8 +293,10 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 			return true
 		}
 		// oidc-lab discovery/JWKS (STS verify self-fetch must not require Bearer).
-		if strings.HasPrefix(path, "/_noctaxris-gcp/oidc-lab/.well-known/") ||
-			strings.HasPrefix(path, "/_lab/oidc-lab/.well-known/") {
+		if strings.HasPrefix(path, "/_noctaxris-gcp/oidc-lab/.well-known/") {
+			return !stripProduct
+		}
+		if strings.HasPrefix(path, "/_lab/oidc-lab/.well-known/") {
 			return true
 		}
 		if strings.HasPrefix(path, "/computeMetadata/v1") {

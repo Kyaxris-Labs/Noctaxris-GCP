@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/config"
@@ -91,5 +92,83 @@ func TestDefaultHealthPathsStillRegistered(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("/_lab/health status = %d want 404", rec.Code)
+	}
+}
+
+func TestStripProductPublicRoutesNeutralOnly(t *testing.T) {
+	store.ClearHTTPCatcher()
+	t.Cleanup(store.ClearHTTPCatcher)
+
+	srv, _ := testServerStrip(t, true)
+
+	for _, path := range []string{
+		"/_noctaxris-gcp/http-catcher",
+		"/_noctaxris-gcp/http-catcher/push",
+		"/_noctaxris-gcp/oidc-lab/.well-known/openid-configuration",
+		"/_noctaxris-gcp/oidc-lab/.well-known/jwks.json",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s status = %d want 404 body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, path := range []string{"/_lab/http-catcher", "/deliveries"} {
+		post := httptest.NewRequest(http.MethodPost, path+"/strip-hook", strings.NewReader(`{"ok":true}`))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, post)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, path := range []string{
+		"/_lab/oidc-lab/.well-known/openid-configuration",
+		"/_lab/oidc-lab/.well-known/jwks.json",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestDefaultPublicRoutesStillRegistered(t *testing.T) {
+	store.ClearHTTPCatcher()
+	t.Cleanup(store.ClearHTTPCatcher)
+
+	srv, _ := testServerStrip(t, false)
+	for _, path := range []string{
+		"/_noctaxris-gcp/http-catcher",
+		"/_lab/http-catcher",
+		"/deliveries",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+	for _, path := range []string{
+		"/_noctaxris-gcp/oidc-lab/.well-known/openid-configuration",
+		"/_lab/oidc-lab/.well-known/openid-configuration",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
 	}
 }

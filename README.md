@@ -342,7 +342,8 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
 | Credentials | Root SA email + Bearer token via env injection |
 | At rest | Master key on sibling secrets volume; sensitive columns sealed |
 | Authn | Bearer on API paths except documented public routes (health, ready, version, STS `/v1/token`, OAuth `/token` + `/oauth2/token`, Docker Registry `/v2/token`, Secure Token `/securetoken.googleapis.com/v1/token`, Identity Toolkit client methods including tenant client signUp/signInWithPassword); Artifact Registry `/v2` also accepts Basic token auth; explicit OAuth token scopes are persisted and enforced (403 `PERMISSION_DENIED`), while unscoped/root/internal tokens remain full-access |
-| HTTP egress | Deny-by-default for push/Scheduler/Tasks/Eventarc; lab catcher + loopback `:4588` only unless allowlisted |
+| HTTP egress | Deny-by-default for push/Scheduler/Tasks/Eventarc; lab catcher paths (`/_noctaxris-gcp/http-catcher...`, `/_lab/http-catcher...`, `/deliveries...`) + loopback `:4588` only unless allowlisted |
+| Delivery log | Public `GET /deliveries` (`{"deliveries":[...]}`) and `POST /deliveries` / `POST /deliveries/{rest...}` alias the lab HTTP catcher; `NOCTAXRIS_GCP_STRIP_PRODUCT=1` hides product-prefixed public catcher/OIDC discovery routes and neutralizes Compute metadata instance name/hostname |
 
 ## Architecture
 

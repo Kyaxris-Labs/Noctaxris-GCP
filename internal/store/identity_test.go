@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -54,6 +56,23 @@ func TestIdentityProjectAndPolicy(t *testing.T) {
 	}
 	if len(raw) == 0 {
 		t.Fatal("empty policy")
+	}
+	if err := st.PutIAMPolicyJSON("projects/noctaxris-gcp-local", pol); err != nil {
+		t.Fatal(err)
+	}
+	rotatedRaw, ok, err := st.GetIAMPolicyJSON("projects/noctaxris-gcp-local")
+	if err != nil || !ok {
+		t.Fatalf("get rotated policy ok=%v err=%v", ok, err)
+	}
+	var rotated authz.Policy
+	if err := json.Unmarshal(rotatedRaw, &rotated); err != nil {
+		t.Fatal(err)
+	}
+	if rotated.Etag == "" || rotated.Etag == "ACAB" {
+		t.Fatalf("policy etag did not rotate: %q", rotated.Etag)
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(rotated.Etag); err != nil || len(decoded) == 0 {
+		t.Fatalf("policy etag is not standard padded base64: %q err=%v", rotated.Etag, err)
 	}
 }
 

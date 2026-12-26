@@ -100,6 +100,82 @@ func TestComputeMetadataIdentityStandardAndFull(t *testing.T) {
 	}
 }
 
+func TestComputeMetadataInstanceNameStripProduct(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		strip bool
+		want  string
+	}{
+		{name: "default", strip: false, want: "noctaxris-gcp-runtime"},
+		{name: "strip", strip: true, want: "compute-runtime"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, cfg := testServerStrip(t, tc.strip)
+			wantHost := tc.want + ".c." + cfg.ProjectID + ".internal"
+			for _, path := range []string{
+				"/computeMetadata/v1/instance/name",
+				"/computeMetadata/v1/instance/hostname",
+			} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.Header.Set("Metadata-Flavor", "Google")
+				rec := httptest.NewRecorder()
+				srv.Handler().ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s status=%d body=%s", path, rec.Code, rec.Body.String())
+				}
+				if path == "/computeMetadata/v1/instance/name" && rec.Body.String() != tc.want {
+					t.Fatalf("name = %q want %q", rec.Body.String(), tc.want)
+				}
+				if path == "/computeMetadata/v1/instance/hostname" && rec.Body.String() != wantHost {
+					t.Fatalf("hostname = %q want %q", rec.Body.String(), wantHost)
+				}
+			}
+
+			req := httptest.NewRequest(http.MethodGet, "/computeMetadata/v1/?recursive=true", nil)
+			req.Header.Set("Metadata-Flavor", "Google")
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("recursive status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode recursive: %v body=%s", err, rec.Body.String())
+			}
+			instance, _ := body["instance"].(map[string]any)
+			if instance["name"] != tc.want || instance["hostname"] != wantHost {
+				t.Fatalf("recursive instance = %#v", instance)
+			}
+			if strings.Contains(rec.Body.String(), "noctaxris-gcp-runtime") != !tc.strip {
+				t.Fatalf("recursive body branding mismatch: strip=%v body=%s", tc.strip, rec.Body.String())
+			}
+
+			idReq := httptest.NewRequest(http.MethodGet,
+				"/computeMetadata/v1/instance/service-accounts/default/identity?audience=https://service.example&format=full", nil)
+			idReq.Header.Set("Metadata-Flavor", "Google")
+			idReq.RemoteAddr = "169.254.1.2:4567"
+			idRec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(idRec, idReq)
+			if idRec.Code != http.StatusOK {
+				t.Fatalf("identity status=%d body=%s", idRec.Code, idRec.Body.String())
+			}
+			jwks, err := jwtutil.MarshalLabOIDCJWKS()
+			if err != nil {
+				t.Fatal(err)
+			}
+			claims, err := jwtutil.VerifyCompactRS256(strings.TrimSpace(idRec.Body.String()), jwks)
+			if err != nil {
+				t.Fatalf("verify identity token: %v", err)
+			}
+			google, _ := claims["google"].(map[string]any)
+			compute, _ := google["compute_engine"].(map[string]any)
+			if compute["instance_name"] != tc.want {
+				t.Fatalf("compute_engine instance_name = %#v want %q", compute["instance_name"], tc.want)
+			}
+		})
+	}
+}
+
 func TestComputeMetadataIdentityErrorsAndPeerGate(t *testing.T) {
 	base := "/computeMetadata/v1/instance/service-accounts/default/identity"
 	req := httptest.NewRequest(http.MethodGet, base, nil)

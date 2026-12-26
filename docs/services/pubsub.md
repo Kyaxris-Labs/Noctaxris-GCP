@@ -19,7 +19,7 @@ address; Terraform typically uses the REST surface.
 | Filters | Attribute equality: `attributes.key = "value"` (AND-combined terms); non-matching messages are not delivered |
 | Seek | Seek to time (gRPC + REST `:seek`); clears ack state for later messages, deletes earlier backlog |
 | StreamingPull | Long-lived loop: recv acks/modacks, send messages until client cancels |
-| Push | If `pushConfig.pushEndpoint` is set, best-effort HTTP POST on publish (2xx acks that copy); endpoints gated by shared `httpegress` (lab catcher / loopback `:4588` default; open internet only with opt-in egress + exact allowlist) |
+| Push | If `pushConfig.pushEndpoint` is set, best-effort HTTP POST on publish (2xx acks that copy); endpoints gated by shared `httpegress` (lab catcher paths `/_noctaxris-gcp/http-catcher...`, `/_lab/http-catcher...`, `/deliveries...` / loopback `:4588` default; open internet only with opt-in egress + exact allowlist) |
 | Push OIDC | `pushConfig.oidcToken` (`serviceAccountEmail`, `audience`) stored and returned; push sets `Authorization: Bearer` with RS256 lab JWT (jose; `alg=none` rejected) |
 | Push update | REST `PATCH` and `:modifyPushConfig` (including OIDC fields); setting a reachable push endpoint immediately redelivers queued copies on that subscription |
 
@@ -55,7 +55,10 @@ The lab JWT is RS256-signed with the stable oidc-lab key (jose; not
 and `email` / `sub` = the service account email. This is not Google-signed OIDC.
 Unlike Cloud Scheduler, Pub/Sub returns `oidcToken` on get (API-shaped config).
 Pub/Sub catcher deliveries embed the push `authorization` header value in the
-wrapped delivery body for tests.
+wrapped delivery body for tests. Dump the shared delivery log with
+`GET /deliveries` or `GET /_lab/http-catcher`; with
+`NOCTAXRIS_GCP_STRIP_PRODUCT=1` the product-prefixed catcher and oidc-lab
+discovery routes are not registered.
 
 ### Authz
 

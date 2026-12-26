@@ -134,3 +134,73 @@ func TestHTTPCatcherDumpAfterPost(t *testing.T) {
 		t.Fatalf("authorization = %#v", item["authorization"])
 	}
 }
+
+func TestDeliveriesAliasDumpAfterPost(t *testing.T) {
+	store.ClearHTTPCatcher()
+	t.Cleanup(store.ClearHTTPCatcher)
+
+	srv, _ := testServer(t)
+	for _, tc := range []struct {
+		path string
+		body string
+		auth string
+	}{
+		{"/deliveries", `{"delivery":"root"}`, "Bearer manual-token"},
+		{"/deliveries/hooks/sub", `{"delivery":"nested"}`, ""},
+	} {
+		post := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		if tc.auth != "" {
+			post.Header.Set("Authorization", tc.auth)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, post)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s status=%d body=%s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	get := httptest.NewRequest(http.MethodGet, "/deliveries", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, get)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("GET delivery log headers=%v", rec.Header())
+	}
+	var dump map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &dump); err != nil {
+		t.Fatalf("decode dump: %v body=%s", err, rec.Body.String())
+	}
+	deliveries, _ := dump["deliveries"].([]any)
+	if len(deliveries) != 2 {
+		t.Fatalf("deliveries = %#v", dump["deliveries"])
+	}
+	first, _ := deliveries[0].(map[string]any)
+	if first["body"] != `{"delivery":"root"}` || first["authorization"] != "Bearer manual-token" {
+		t.Fatalf("first delivery = %#v", first)
+	}
+	second, _ := deliveries[1].(map[string]any)
+	if second["body"] != `{"delivery":"nested"}` {
+		t.Fatalf("second delivery = %#v", second)
+	}
+	if _, ok := second["authorization"]; ok {
+		t.Fatalf("second authorization = %#v", second["authorization"])
+	}
+
+	// The neutral alias shares the same in-process log as the existing catcher.
+	alt := httptest.NewRequest(http.MethodGet, "/_lab/http-catcher", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, alt)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /_lab/http-catcher status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var altDump map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &altDump); err != nil {
+		t.Fatalf("decode alias dump: %v body=%s", err, rec.Body.String())
+	}
+	altDeliveries, _ := altDump["deliveries"].([]any)
+	if len(altDeliveries) != 2 {
+		t.Fatalf("alias deliveries = %#v", altDump["deliveries"])
+	}
+}

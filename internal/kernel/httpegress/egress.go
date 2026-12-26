@@ -30,6 +30,9 @@ const LabHTTPCatcherPath = "/_noctaxris-gcp/http-catcher"
 // LabHTTPCatcherAliasPath is the strip-product public catcher path alias.
 const LabHTTPCatcherAliasPath = "/_lab/http-catcher"
 
+// LabDeliveriesPath is the neutral public delivery-log alias for the catcher.
+const LabDeliveriesPath = "/deliveries"
+
 // LabOIDCLabWellKnownPrefix is the public OIDC discovery/JWKS mount for STS verify self-fetch.
 const LabOIDCLabWellKnownPrefix = "/_noctaxris-gcp/oidc-lab/.well-known/"
 
@@ -78,7 +81,10 @@ func IsLabCatcher(u *url.URL, scheme string) bool {
 	if path == LabHTTPCatcherPath || strings.HasPrefix(path, LabHTTPCatcherPath+"/") {
 		return true
 	}
-	return path == LabHTTPCatcherAliasPath || strings.HasPrefix(path, LabHTTPCatcherAliasPath+"/")
+	if path == LabHTTPCatcherAliasPath || strings.HasPrefix(path, LabHTTPCatcherAliasPath+"/") {
+		return true
+	}
+	return path == LabDeliveriesPath || strings.HasPrefix(path, LabDeliveriesPath+"/")
 }
 
 // IsLabOIDC reports loopback oidc-lab discovery/JWKS (STS verify self-fetch on any lab listener port).

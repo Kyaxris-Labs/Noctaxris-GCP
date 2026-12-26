@@ -30,7 +30,11 @@ func SignOIDCLabJWT(claims map[string]any) (string, error) {
 }
 
 func (s *Server) registerOIDCLab() {
-	for _, mount := range []string{OIDCLabPath, OIDCLabAliasPath} {
+	mounts := []string{OIDCLabAliasPath}
+	if !s.cfg.StripProduct {
+		mounts = append([]string{OIDCLabPath}, mounts...)
+	}
+	for _, mount := range mounts {
 		discovery := mount + "/.well-known/openid-configuration"
 		jwks := mount + "/.well-known/jwks.json"
 		s.mux.HandleFunc("GET "+discovery, s.handleOIDCLabDiscovery)

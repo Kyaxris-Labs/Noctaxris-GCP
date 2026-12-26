@@ -1,6 +1,7 @@
 package httpegress_test
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -14,6 +15,9 @@ func TestValidateLabCatcherAndLocal(t *testing.T) {
 		"http://127.0.0.1:4588" + httpegress.LabHTTPCatcherPath + "/x",
 		"http://203.0.113.10:18080/_lab/http-catcher/dynamic",
 		"https://example.test:443/_lab/http-catcher/dynamic",
+		"http://127.0.0.1:4588" + httpegress.LabDeliveriesPath,
+		"http://203.0.113.10:18080" + httpegress.LabDeliveriesPath + "/dynamic",
+		"https://example.test:443/deliveries/dynamic",
 		"http://localhost:4588/v2/projects/p/locations/us/services/s:invoke",
 		"http://[::1]:4588/_noctaxris-gcp/health",
 		"http://127.0.0.1:59999/_noctaxris-gcp/oidc-lab/.well-known/jwks.json",
@@ -21,6 +25,36 @@ func TestValidateLabCatcherAndLocal(t *testing.T) {
 	for _, ep := range ok {
 		if err := httpegress.Validate(ep); err != nil {
 			t.Fatalf("%s: %v", ep, err)
+		}
+	}
+}
+
+func TestIsLabCatcherRecognizesDeliveriesAlias(t *testing.T) {
+	t.Parallel()
+	ok := []string{
+		"http://203.0.113.10:18080/deliveries",
+		"https://example.test:443/deliveries/hook",
+		"http://127.0.0.1:4588/deliveries/sub/path",
+	}
+	for _, raw := range ok {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !httpegress.IsLabCatcher(u, u.Scheme) {
+			t.Fatalf("%s should be recognized as lab catcher", raw)
+		}
+	}
+	for _, raw := range []string{
+		"http://203.0.113.10:18080/deliveries-other",
+		"ftp://example.test/deliveries",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if httpegress.IsLabCatcher(u, u.Scheme) {
+			t.Fatalf("%s should not be recognized as lab catcher", raw)
 		}
 	}
 }

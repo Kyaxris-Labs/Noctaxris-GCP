@@ -41,7 +41,7 @@ Checked on `projects/{project}`:
 ## Emulator limits
 
 - `httpRequest.url` must pass the HTTP egress gate at create time; dispatch skips silently when blocked
-- Catcher URIs (`http://127.0.0.1:4588/_noctaxris-gcp/http-catcher…`) are recorded in-process on dispatch / `:run` (no outbound HTTP); dump with `GET /_noctaxris-gcp/http-catcher`
+- Catcher URIs (`…/_noctaxris-gcp/http-catcher…`, `…/_lab/http-catcher…`, or `…/deliveries…`) are recorded in-process on dispatch / `:run` (no outbound HTTP); dump with `GET /deliveries` (or `GET /_lab/http-catcher`). With `NOCTAXRIS_GCP_STRIP_PRODUCT=1` only the neutral `/deliveries` and `/_lab/http-catcher` paths exist
 - Bearer mint for `oidcToken`/`oauthToken` is a registered hash (not Google-signed OIDC) and requires actAs; grant Functions invoker when targeting `:invoke`
 - No lease timing, rate-limit enforcement, or automatic retries beyond stored metadata
 - App Engine HTTP tasks store routing theatre only (no remote dispatch)

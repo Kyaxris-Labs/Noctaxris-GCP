@@ -78,8 +78,10 @@ gcloud config set api_endpoint_overrides/eventarc http://127.0.0.1:4588/
 - HTTP destinations require the catcher / loopback `:4588` or
   `NOCTAXRIS_GCP_HTTP_EGRESS=1` + exact allowlist;
   non-allowlisted URIs are rejected at create
-- Lab catcher destinations are recorded in-process (no outbound HTTP); dump with
-  `GET /_noctaxris-gcp/http-catcher` (`{"deliveries":[…]}`)
+- Lab catcher destinations (`…/_noctaxris-gcp/http-catcher…`, `…/_lab/http-catcher…`,
+  or `…/deliveries…`) are recorded in-process (no outbound HTTP); dump with
+  `GET /deliveries` or `GET /_lab/http-catcher` (`{"deliveries":[…]}`). With
+  `NOCTAXRIS_GCP_STRIP_PRODUCT=1` only the neutral paths exist
 - Channel provider handshake is not implemented
 - HTTP delivery is best-effort with one retry on transport error or HTTP 5xx;
   no dead-letter queue

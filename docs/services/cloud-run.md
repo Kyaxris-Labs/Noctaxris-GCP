@@ -151,7 +151,9 @@ create rejects empty `noteName` for attach.
 Metadata IMDS accepts `Metadata-Flavor: Google`; missing the header or sending
 `X-Forwarded-For` returns HTTP 403. Standard keys include project id/numeric
 project id, instance id/name/hostname/zone/machine type, network interfaces,
-service-account listing/scopes, and recursive JSON (`?recursive=true`).
+service-account listing/scopes, and recursive JSON (`?recursive=true`). With
+`NOCTAXRIS_GCP_STRIP_PRODUCT=1`, instance name/hostname use `compute-runtime`
+and `compute-runtime.c.<project>.internal`.
 Identity is `runtime@{project}.iam.gserviceaccount.com`. Email, scopes, and
 account listing are available on the shared listener. `.../token` mints a
 Bearer for that SA and `.../identity?audience=...&format=standard|full` mints a

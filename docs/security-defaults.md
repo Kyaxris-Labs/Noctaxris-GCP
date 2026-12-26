@@ -135,18 +135,26 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   `NOCTAXRIS_GCP_STRIP_PRODUCT=1`); see [services/pubsub.md](services/pubsub.md).
 - Public paths (Bearer skipped):
   - Ops probes: `/_noctaxris-gcp/health`, `/_noctaxris-gcp/ready`, `/_noctaxris-gcp/version` by default. With `NOCTAXRIS_GCP_STRIP_PRODUCT=1`, only `/_lab/health`, `/_lab/ready`, `/_lab/version` are public and registered; the product trio is absent (404)
-  - Lab HTTP catcher `POST`/`GET` `/_noctaxris-gcp/http-catcher` and its strip
-    alias `/_lab/http-catcher` (plus `POST` under either prefix with a subpath); the
-    catcher path is accepted as a delivery destination on any host/port because it
-    is recorded in-process and never dialed. Dump returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. Manual `POST` deliveries record the request's `Authorization` header; `authorization` is omitted when none is supplied
+  - Lab HTTP catcher `POST`/`GET` `/_noctaxris-gcp/http-catcher`, its
+    `/_lab/http-catcher` alias, and the neutral `/deliveries` alias (`GET /deliveries`
+    exact; `POST /deliveries` or `/deliveries/{rest...}`). With
+    `NOCTAXRIS_GCP_STRIP_PRODUCT=1`, the product-prefixed paths are not registered
+    (404) and only `/_lab/http-catcher` and `/deliveries` work; the catcher paths
+    share one in-process log and are accepted as delivery destinations on any
+    host/port because deliveries are never dialed. Dump returns
+    `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. Manual `POST`
+    deliveries record the request's `Authorization` header; `authorization` is
+    omitted when none is supplied
   - STS `POST /v1/token` (WIF subject_token exchange)
   - SA OAuth JWT bearer grant `POST /token` and `POST /oauth2/token`
   - Docker Registry token endpoint `GET /v2/token` (middleware Bearer skipped;
     the handler still requires a valid Basic or Bearer credential)
   - Secure Token refresh `POST /securetoken.googleapis.com/v1/token`
     (`grant_type=refresh_token` with a lab refresh token)
-  - OIDC lab discovery/JWKS `GET /_noctaxris-gcp/oidc-lab/.well-known/...` and its
-    strip alias `/_lab/oidc-lab/.well-known/...` (no mint route)
+  - OIDC lab discovery/JWKS `GET /_noctaxris-gcp/oidc-lab/.well-known/...` by
+    default and the neutral `/_lab/oidc-lab/.well-known/...` alias (no mint route).
+    With `NOCTAXRIS_GCP_STRIP_PRODUCT=1`, the product-prefixed discovery/JWKS
+    paths are not registered (404); only the neutral alias works
   - Identity Toolkit client routes `/identitytoolkit.googleapis.com/v1/accounts*`
     and tenant client routes `/identitytoolkit.googleapis.com/v1/projects/{project}/tenants/{tenant}/accounts:signUp|:signInWithPassword`
     skip middleware Bearer (`idToken` self-lookup stays public). `accounts:lookup` with
@@ -166,7 +174,10 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   - GCE metadata theatre `GET /computeMetadata/v1…` (`Metadata-Flavor: Google`
     required; missing header or `X-Forwarded-For` returns HTTP 403).
     Project id/numeric endpoint, service-account listing/email/scopes, and
-    service-account profiles are public on the shared listener.
+    service-account profiles are public on the shared listener. With
+    `NOCTAXRIS_GCP_STRIP_PRODUCT=1`, `instance/name`, `instance/hostname`, and the
+    full identity claim `instance_name` use `compute-runtime` (hostname
+    `compute-runtime.c.<project>.internal` instead of `noctaxris-gcp-runtime...`).
     `.../token` mints a lab Bearer and `.../identity?audience=...&format=standard|full`
     mints a lab-key-signed RS256 OIDC ID token for
     `runtime@{project}.iam.gserviceaccount.com`; both require the TCP peer to be
@@ -300,10 +311,11 @@ The pair shipped in `docker/.env.example` is refused when listen is non-loopback
 - Pub/Sub push, Eventarc `httpEndpoint`, Cloud Tasks `httpRequest`,
   Scheduler `httpTarget`, STS OIDC JWKS/discovery fetches, and Cloud Build
   private-pool step http(s) URLs are deny-by-default.
-- Allowed without opt-in: lab HTTP catcher
-  `http://127.0.0.1:4588/_noctaxris-gcp/http-catcher...`, loopback
-  `/_noctaxris-gcp/oidc-lab/.well-known/...`, and other loopback `:4588`
-  lab-local URLs (self-invoke theatre).
+- Allowed without opt-in: lab HTTP catcher paths
+  `/_noctaxris-gcp/http-catcher...`, `/_lab/http-catcher...`, and `/deliveries...`
+  on any host/port, loopback `/_noctaxris-gcp/oidc-lab/.well-known/...` and
+  `/_lab/oidc-lab/.well-known/...`, and other loopback `:4588` lab-local URLs
+  (self-invoke theatre).
 - Open-internet delivery requires `NOCTAXRIS_GCP_HTTP_EGRESS=1` plus an exact
   URL in `NOCTAXRIS_GCP_HTTP_ALLOWLIST`. Allowlisted destinations still reject
   private/metadata/loopback hosts; clients do not follow redirects.
