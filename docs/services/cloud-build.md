@@ -13,6 +13,12 @@ SUCCESS by itself.
 | Missing engine | `NOCTAXRIS_GCP_DOCKER_HOST` empty and no test-injected runner | Status stays `WORKING` with `statusDetail` `nested engine not configured`. Never `SUCCESS`. Cancel still works. |
 | Private pool `NO_PUBLIC_EGRESS` | `options.pool.name` set (default annotation `true` on pool create) | Step `args` / `env` / `script` http(s) URLs go through `httpegress.Validate`. Public WAN URLs fail the build. Loopback `:4588` and `host.docker.internal:4588` (in-emulator GCS / IAM Credentials) are allowed. Other ports on `host.docker.internal` are denied except lab-internal app port `8080`. Worker metadata URLs and OAuth scope identifiers such as `https://www.googleapis.com/auth/cloudkms` are not treated as public egress; the per-build metadata shim is reachable at `metadata.google.internal` and `metadata`. |
 
+When `NOCTAXRIS_GCP_CLOUDBUILD_REQUIRE_POOL=1`, build create/retry rejects a
+request without `options.pool.name` with `FAILED_PRECONDITION` ("a worker pool
+is required for builds"), and nested execution also fails closed with
+`NO_PUBLIC_EGRESS denied build without a worker pool`. Default off preserves
+the standard default-worker-pool behaviour for other labs.
+
 Step images must be pinned lab bases (`alpine:3.23` and the other entries in
 `AllowImagePull`) or listed in
 `NOCTAXRIS_GCP_IMAGE_PULL_ALLOWLIST`. Unallowlisted images fail the step. An

@@ -124,6 +124,11 @@ errors (`400 {"error":"invalid_grant","error_description":"..."}` or
 The assertion must carry an `iat` claim (and `exp` within the 12-hour lifetime
 limit); an optional `scope` must contain only Google OAuth scope strings
 (`openid`, `email`, `profile`, or `https://www.googleapis.com/auth/...`).
+The assertion audience may be the standard Google OAuth token endpoints, a
+relative `/token` path, a loopback/engine host (`127.0.0.1`, `localhost`, `::1`,
+`host.docker.internal`), or a `/token` URL whose host matches the request Host
+or `X-Forwarded-Host`. The request-Host match lets a key whose `token_uri` is
+rewritten to a published non-loopback API host use that host in `aud`.
 Request form/JSON `scope` takes precedence over a JWT `scope` claim; explicit
 scopes are persisted and enforced on API calls, while an unscoped token retains
 full lab access. On success a hashed access token is registered for

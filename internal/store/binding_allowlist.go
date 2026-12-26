@@ -136,3 +136,59 @@ func policyMembersByRole(pol authz.Policy) map[string]map[string]struct{} {
 	}
 	return out
 }
+
+// RecordIAMPolicyBaseline stores the first policy written for a resource. Later
+// writers may add members but cannot remove baseline role/member pairs when a
+// lab guard is enabled.
+func (s *Store) RecordIAMPolicyBaseline(resource string, initial authz.Policy) error {
+	resource = strings.TrimSpace(resource)
+	if resource == "" {
+		return nil
+	}
+	raw, err := json.Marshal(initial)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(
+		`INSERT OR IGNORE INTO iam_policy_baselines (resource_name, policy_json) VALUES (?, ?)`,
+		resource, string(raw),
+	)
+	if err != nil {
+		return fmt.Errorf("iam policy baseline: %w", err)
+	}
+	return nil
+}
+
+// RejectRemovedBaselineIAMMembers reports whether next drops any role/member
+// pair recorded in the resource's baseline policy.
+func (s *Store) RejectRemovedBaselineIAMMembers(resource string, next authz.Policy) (bool, error) {
+	resource = strings.TrimSpace(resource)
+	if resource == "" {
+		return false, nil
+	}
+	var raw string
+	err := s.db.QueryRow(
+		`SELECT policy_json FROM iam_policy_baselines WHERE resource_name = ?`, resource,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var baseline authz.Policy
+	if err := json.Unmarshal([]byte(raw), &baseline); err != nil {
+		return false, fmt.Errorf("iam policy baseline: %w", err)
+	}
+	baselineByRole := policyMembersByRole(baseline)
+	nextByRole := policyMembersByRole(next)
+	for role, members := range baselineByRole {
+		nextMembers := nextByRole[role]
+		for member := range members {
+			if _, ok := nextMembers[member]; !ok {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}

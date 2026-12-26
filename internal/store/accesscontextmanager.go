@@ -45,6 +45,12 @@ CREATE TABLE IF NOT EXISTS acm_service_perimeters (
 
 CREATE INDEX IF NOT EXISTS idx_acm_service_perimeters_policy
   ON acm_service_perimeters (policy_name);
+
+CREATE TABLE IF NOT EXISTS acm_perimeter_baselines (
+  name TEXT PRIMARY KEY,
+  status_json TEXT NOT NULL DEFAULT '',
+  spec_json TEXT NOT NULL DEFAULT ''
+);
 `
 
 // ErrVPCSCPerimeter is returned when optional VPC-SC enforce denies a cross-perimeter call.
@@ -310,7 +316,92 @@ func (s *Store) CreateServicePerimeter(sp ServicePerimeter) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if n > 0 {
+		if _, err := s.db.Exec(
+			`INSERT OR IGNORE INTO acm_perimeter_baselines (name, status_json, spec_json) VALUES (?, ?, ?)`,
+			sp.Name, sp.StatusJSON, sp.SpecJSON,
+		); err != nil {
+			return false, fmt.Errorf("record service perimeter baseline: %w", err)
+		}
+	}
 	return n > 0, nil
+}
+
+type perimeterProtectedFields struct {
+	Resources          []string `json:"resources"`
+	RestrictedServices []string `json:"restrictedServices"`
+}
+
+func parsePerimeterProtectedFields(raw string) (perimeterProtectedFields, bool) {
+	var out perimeterProtectedFields
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" || trimmed == "{}" {
+		return out, true
+	}
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+		return perimeterProtectedFields{}, false
+	}
+	return out, true
+}
+
+func stringListContainsAll(haystack, needles []string) bool {
+	if len(needles) == 0 {
+		return true
+	}
+	set := make(map[string]struct{}, len(haystack))
+	for _, item := range haystack {
+		set[strings.TrimSpace(item)] = struct{}{}
+	}
+	for _, needle := range needles {
+		needle = strings.TrimSpace(needle)
+		if needle == "" {
+			continue
+		}
+		if _, ok := set[needle]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func perimeterFieldsPreserveBaseline(baselineJSON, candidateJSON string) bool {
+	baseline, ok := parsePerimeterProtectedFields(baselineJSON)
+	if !ok {
+		return false
+	}
+	if len(baseline.Resources) == 0 && len(baseline.RestrictedServices) == 0 {
+		return true
+	}
+	candidate, ok := parsePerimeterProtectedFields(candidateJSON)
+	if !ok {
+		return false
+	}
+	return stringListContainsAll(candidate.Resources, baseline.Resources) &&
+		stringListContainsAll(candidate.RestrictedServices, baseline.RestrictedServices)
+}
+
+// PerimeterPatchPreservesBaseline reports whether a patch keeps every resource
+// and restricted service recorded when the perimeter was created. Additions are
+// allowed; removing seeded entries is rejected.
+func (s *Store) PerimeterPatchPreservesBaseline(name, candidateStatusJSON, candidateSpecJSON string) (bool, error) {
+	if err := s.ensureACM(); err != nil {
+		return false, err
+	}
+	var baselineStatus, baselineSpec string
+	err := s.db.QueryRow(
+		`SELECT status_json, spec_json FROM acm_perimeter_baselines WHERE name = ?`,
+		strings.TrimSpace(name),
+	).Scan(&baselineStatus, &baselineSpec)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !perimeterFieldsPreserveBaseline(baselineStatus, candidateStatusJSON) {
+		return false, nil
+	}
+	return perimeterFieldsPreserveBaseline(baselineSpec, candidateSpecJSON), nil
 }
 
 // GetServicePerimeter loads one perimeter by resource name.

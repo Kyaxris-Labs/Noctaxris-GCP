@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 
@@ -467,6 +468,11 @@ func (s *Service) getPerimeter(w http.ResponseWriter, r *http.Request, p authn.P
 	writeJSON(w, http.StatusOK, toPerimeterJSON(sp))
 }
 
+func perimeterFieldsLockEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("NOCTAXRIS_GCP_VPCSC_LOCK_PERIMETER_FIELDS"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 func (s *Service) patchPerimeter(w http.ResponseWriter, r *http.Request, p authn.Principal) {
 	policyID := r.PathValue("policy")
 	perimeterID := r.PathValue("perimeter")
@@ -542,6 +548,17 @@ func (s *Service) patchPerimeter(w http.ResponseWriter, r *http.Request, p authn
 	if mask == "" || fieldInMask(mask, "useExplicitDryRunSpec") {
 		if v, ok := body["useExplicitDryRunSpec"].(bool); ok {
 			cur.UseExplicitDryRunSpec = v
+		}
+	}
+	if perimeterFieldsLockEnabled() {
+		preserved, err := s.Store.PerimeterPatchPreservesBaseline(name, cur.StatusJSON, cur.SpecJSON)
+		if err != nil {
+			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+			return
+		}
+		if !preserved {
+			gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusFailedPrecondition, "service perimeter resources and restricted services must be preserved")
+			return
 		}
 	}
 	updated, ok, err := s.Store.UpdateServicePerimeter(cur)

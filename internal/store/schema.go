@@ -386,6 +386,11 @@ CREATE TABLE IF NOT EXISTS iam_binding_allowlists (
   resource_name TEXT PRIMARY KEY,
   members_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS iam_policy_baselines (
+  resource_name TEXT PRIMARY KEY,
+  policy_json TEXT NOT NULL
+);
 `
 
 const schemaVersion = 1

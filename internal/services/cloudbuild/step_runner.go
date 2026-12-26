@@ -466,6 +466,9 @@ func (r *EngineRunner) enforcePrivatePoolEgress(b store.CbBuild) error {
 	_ = json.Unmarshal([]byte(b.BuildJSON), &cfg)
 	poolName := workerPoolNameFromBuild(cfg)
 	if poolName == "" {
+		if cloudBuildRequireWorkerPool() {
+			return fmt.Errorf("NO_PUBLIC_EGRESS denied build without a worker pool")
+		}
 		return nil
 	}
 	pool, ok, err := r.Store.GetCbWorkerPool(poolName)

@@ -15,6 +15,7 @@ import (
 	"hash/crc32"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -618,6 +619,11 @@ func (s *Service) writeIamPolicy(w http.ResponseWriter, name string) {
 	_, _ = w.Write(raw)
 }
 
+func kmsPreserveBaselineBindingsEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("NOCTAXRIS_GCP_KMS_PRESERVE_BINDINGS"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 func (s *Service) setIamPolicyOnResource(w http.ResponseWriter, r *http.Request, p authn.Principal, name string) {
 	var req struct {
 		Policy *authz.Policy `json:"policy"`
@@ -636,6 +642,21 @@ func (s *Service) setIamPolicyOnResource(w http.ResponseWriter, r *http.Request,
 	} else if reject {
 		gcperrors.PermissionDenied(w, "binding member is not permitted")
 		return
+	}
+	if kmsPreserveBaselineBindingsEnabled() {
+		if err := s.Store.RecordIAMPolicyBaseline(name, *req.Policy); err != nil {
+			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+			return
+		}
+		if !p.IsRoot {
+			if removed, err := s.Store.RejectRemovedBaselineIAMMembers(name, *req.Policy); err != nil {
+				gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+				return
+			} else if removed {
+				gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusFailedPrecondition, "existing IAM bindings must be preserved")
+				return
+			}
+		}
 	}
 	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
 		if restlab.WritePolicyWriteError(w, err) {

@@ -57,6 +57,12 @@ Lab `resources` accept `projects/{projectId}` and CRM v1 `projects/{number}`
 (the `projectNumber` from `GET /v1/projects`). Access levels are stored in
 memory for the life of the process (CRUD and listing; not evaluated by enforce).
 
+When `NOCTAXRIS_GCP_VPCSC_LOCK_PERIMETER_FIELDS=1`, create records the initial
+`resources` and `restrictedServices` for a perimeter as its baseline. PATCH may
+add entries or remove entries added after creation, but removing any baseline
+entry returns `FAILED_PRECONDITION` and leaves the perimeter unchanged. The
+baseline is stored in `acm_perimeter_baselines`.
+
 ## Optional enforce
 
 Set `NOCTAXRIS_GCP_VPCSC_ENFORCE=1` (or `true`). Then:

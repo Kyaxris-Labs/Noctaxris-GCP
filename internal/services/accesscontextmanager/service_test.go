@@ -209,3 +209,53 @@ func TestVPCSCPerimeterProjectNumberEnforce(t *testing.T) {
 		t.Fatalf("number resources must deny: %v", err)
 	}
 }
+
+func TestPerimeterFieldLockPreservesSeededBaseline(t *testing.T) {
+	t.Setenv("NOCTAXRIS_GCP_VPCSC_LOCK_PERIMETER_FIELDS", "1")
+	mux, _ := acmMux(t)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/accessPolicies?policyId=lock", bytes.NewReader([]byte(
+		`{"parent":"organizations/noctaxris-gcp-org","title":"Lock Policy"}`,
+	)))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create policy status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := `{"title":"Locked","status":{"resources":["projects/inside"],"restrictedServices":["cloudkms.googleapis.com","storage.googleapis.com"]}}`
+	req = httptest.NewRequest(http.MethodPost,
+		"/v1/accessPolicies/lock/servicePerimeters?servicePerimeterId=locked",
+		bytes.NewReader([]byte(body)))
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create perimeter status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	patch := func(statusJSON string) *httptest.ResponseRecorder {
+		t.Helper()
+		raw := `{"status":` + statusJSON + `}`
+		req := httptest.NewRequest(http.MethodPatch,
+			"/v1/accessPolicies/lock/servicePerimeters/locked?updateMask=status",
+			bytes.NewReader([]byte(raw)))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	removed := patch(`{"resources":["projects/inside"],"restrictedServices":["storage.googleapis.com"]}`)
+	if removed.Code != http.StatusBadRequest || !bytes.Contains(removed.Body.Bytes(), []byte("FAILED_PRECONDITION")) {
+		t.Fatalf("removing restricted service status=%d body=%s", removed.Code, removed.Body.String())
+	}
+	cleared := patch(`{"resources":[],"restrictedServices":["cloudkms.googleapis.com","storage.googleapis.com"]}`)
+	if cleared.Code != http.StatusBadRequest || !bytes.Contains(cleared.Body.Bytes(), []byte("FAILED_PRECONDITION")) {
+		t.Fatalf("clearing resources status=%d body=%s", cleared.Code, cleared.Body.String())
+	}
+	added := patch(`{"resources":["projects/inside","projects/suite"],"restrictedServices":["cloudkms.googleapis.com","storage.googleapis.com"]}`)
+	if added.Code != http.StatusOK {
+		t.Fatalf("adding a resource status=%d body=%s", added.Code, added.Body.String())
+	}
+	restored := patch(`{"resources":["projects/inside"],"restrictedServices":["cloudkms.googleapis.com","storage.googleapis.com"]}`)
+	if restored.Code != http.StatusOK {
+		t.Fatalf("removing an added resource status=%d body=%s", restored.Code, restored.Body.String())
+	}
+}

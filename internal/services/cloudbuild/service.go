@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/compute"
@@ -841,9 +842,18 @@ func (s *Service) MayListTriggers(p authn.Principal, projectID string) bool {
 // requireWorkerPoolUse enforces cloudbuild.workerpools.use on the pool host
 // project when options.pool.name is set. RetryBuild copies the original request,
 // so pooled retries use the same check as createBuild. Missing pool is fail closed.
+func cloudBuildRequireWorkerPool() bool {
+	v := strings.TrimSpace(os.Getenv("NOCTAXRIS_GCP_CLOUDBUILD_REQUIRE_POOL"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 func (s *Service) requireWorkerPoolUse(w http.ResponseWriter, p authn.Principal, body map[string]any) bool {
 	poolName := workerPoolNameFromBuild(body)
 	if poolName == "" {
+		if cloudBuildRequireWorkerPool() {
+			gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusFailedPrecondition, "a worker pool is required for builds")
+			return false
+		}
 		return true
 	}
 	pool, ok, err := s.Store.GetCbWorkerPool(poolName)
