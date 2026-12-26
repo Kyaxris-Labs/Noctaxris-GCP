@@ -198,7 +198,11 @@ func TestGCSV4SignedURLHappyAndDeny(t *testing.T) {
 	if len(sig) < 2 {
 		t.Fatal("missing signature")
 	}
-	q.Set("X-Goog-Signature", sig[:len(sig)-2]+"ff")
+	tamperedSig := sig[:len(sig)-2] + "00"
+	if strings.HasSuffix(sig, "00") {
+		tamperedSig = sig[:len(sig)-2] + "ff"
+	}
+	q.Set("X-Goog-Signature", tamperedSig)
 	badSig.RawQuery = q.Encode()
 	bad := httptest.NewRequest(http.MethodGet, badSig.RequestURI(), nil)
 	bad.Host = host
