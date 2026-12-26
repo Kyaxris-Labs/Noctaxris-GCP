@@ -1088,7 +1088,7 @@ func saJSON(sa store.ServiceAccount) map[string]any {
 
 func saEtag(sa store.ServiceAccount) string {
 	sum := sha256.Sum256([]byte(sa.ProjectID + "\x00" + sa.Email + "\x00" + sa.UniqueID + "\x00" + sa.DisplayName))
-	return base64.RawURLEncoding.EncodeToString(sum[:8])
+	return base64.URLEncoding.EncodeToString(sum[:8])
 }
 
 func keyMetaJSON(k store.ServiceAccountKey) map[string]any {
