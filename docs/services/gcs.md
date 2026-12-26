@@ -13,6 +13,8 @@ Noctaxris-GCP (`127.0.0.1:4588` by default).
 | Buckets | `POST /storage/v1/b?project=`, `GET /storage/v1/b/{bucket}`, `GET /storage/v1/b?project=`, `PATCH /storage/v1/b/{bucket}`, `DELETE /storage/v1/b/{bucket}`; JSON includes `projectNumber`, `locationType`, `etag`, absolute `selfLink`, `iamConfiguration`, and persisted `versioning.enabled` |
 | Retention | Bucket `retentionPolicy` (`retentionPeriod`, `isLocked`, `effectiveTime`); delete/overwrite fail closed while object age < period |
 | Bucket IAM | `GET` / `PUT /storage/v1/b/{bucket}/iam`, `GET .../iam/testPermissions`; `setIamPolicy` enforces policy etag concurrency |
+| ACL subresources | Bucket/object `/acl` and `/acl/{entity}` list/get/insert/update/delete return GCS-shaped ACL entries (persisted in SQLite across restarts with project owner/editor/viewer defaults); `/acl` suffixes are not misrouted as object names |
+| Project service account | `GET /storage/v1/projects/{project}/serviceAccount` returns the lab GCS service agent (`service-{number}@gs-project-accounts.iam.gserviceaccount.com`) |
 | Notifications | `POST` / `GET` / `DELETE /storage/v1/b/{bucket}/notificationConfigs[/{id}]` (Pub/Sub `OBJECT_FINALIZE` / `OBJECT_DELETE`) |
 | Objects | `GET` / `PATCH` / `DELETE /storage/v1/b/{bucket}/o/{object}`, `GET /storage/v1/b/{bucket}/o`; object JSON includes `etag`, absolute `selfLink`/`mediaLink`; missing objects return `No such object: {bucket}/{object}`; media GET honors `Range` (`206`/`416`), `If-Match` (`412`), and `If-None-Match` (`304`), returning `ETag` |
 | List | `prefix`, `delimiter`, `maxResults` / `pageToken` pagination (`nextPageToken`), `startOffset`, `endOffset`, and `matchGlob`; common prefixes / directory theatre; strict `versions` boolean and non-negative `generation` validation |
@@ -131,7 +133,6 @@ GOOG4 HMAC verify accepts the client wire path (`/{bucket}/{object}`) when Host 
 
 ## Emulator limits
 
-- No object ACLs or object-level IAM documents (skipped; use bucket IAM)
 - Soft delete and lifecycle are not enforced
 - Bucket retention is lab-lite: `retentionPeriod` is a minimum object age before delete or overwrite of the same name; locked policies reject shortening or clearing; no event-based hold, temporary hold, or per-object retention
 - Multipart upload supports metadata JSON + media parts only

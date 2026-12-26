@@ -239,7 +239,21 @@ func (s *Service) listRepositories(w http.ResponseWriter, r *http.Request, p aut
 	for _, repo := range list {
 		items = append(items, toRepoJSON(repo))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"repositories": items})
+	arWriteList(w, r, "repositories", items)
+}
+
+func arWriteList(w http.ResponseWriter, r *http.Request, key string, items []map[string]any) {
+	offset, limit, err := restlab.ParsePageParams(r, 100, 1000)
+	if err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
+	page, next := restlab.PageSlice(items, offset, limit)
+	out := map[string]any{key: page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) getRepository(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -500,7 +514,7 @@ func (s *Service) listFiles(w http.ResponseWriter, r *http.Request, p authn.Prin
 			"updateTime": f.UpdateTime,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"files": items})
+	arWriteList(w, r, "files", items)
 }
 
 func (s *Service) listTags(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -532,7 +546,7 @@ func (s *Service) listTags(w http.ResponseWriter, r *http.Request, p authn.Princ
 			"version": t.Version,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tags": items})
+	arWriteList(w, r, "tags", items)
 }
 
 func (s *Service) deleteRepository(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -628,6 +642,8 @@ func (s *Service) listDockerImages(w http.ResponseWriter, r *http.Request, p aut
 	writeJSON(w, http.StatusOK, map[string]any{"dockerImages": []map[string]any{}})
 }
 
+// listPackages
+
 func (s *Service) listPackages(w http.ResponseWriter, r *http.Request, p authn.Principal) {
 	project := r.PathValue("project")
 	location := r.PathValue("location")
@@ -653,7 +669,7 @@ func (s *Service) listPackages(w http.ResponseWriter, r *http.Request, p authn.P
 	for _, pkg := range list {
 		items = append(items, toPackageJSON(pkg))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"packages": items})
+	arWriteList(w, r, "packages", items)
 }
 
 func (s *Service) getPackage(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -799,7 +815,7 @@ func (s *Service) listVersions(w http.ResponseWriter, r *http.Request, p authn.P
 	for _, v := range list {
 		items = append(items, toVersionJSON(v))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"versions": items})
+	arWriteList(w, r, "versions", items)
 }
 
 func (s *Service) getVersion(w http.ResponseWriter, r *http.Request, p authn.Principal) {

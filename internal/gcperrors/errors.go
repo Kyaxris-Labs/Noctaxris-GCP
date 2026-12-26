@@ -34,23 +34,98 @@ type ErrorBody struct {
 	Error ErrorDetail `json:"error"`
 }
 
+// ErrorItem is one legacy per-error entry in the error.errors array.
+type ErrorItem struct {
+	Domain   string `json:"domain,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Message  string `json:"message,omitempty"`
+	Location string `json:"location,omitempty"`
+}
+
+// ErrorInfoDetail is the google.rpc.ErrorInfo entry carried in error.details.
+type ErrorInfoDetail struct {
+	Type     string            `json:"@type"`
+	Reason   string            `json:"reason"`
+	Domain   string            `json:"domain"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
 // ErrorDetail is the nested error object.
 type ErrorDetail struct {
 	Code    int               `json:"code"`
 	Message string            `json:"message"`
+	Errors  []ErrorItem       `json:"errors,omitempty"`
 	Status  string            `json:"status"`
 	Details []json.RawMessage `json:"details,omitempty"`
+}
+
+func errorReason(statusName string) string {
+	switch statusName {
+	case StatusCancelled:
+		return "cancelled"
+	case StatusInvalidArgument:
+		return "invalid"
+	case StatusDeadlineExceeded:
+		return "timeout"
+	case StatusNotFound:
+		return "notFound"
+	case StatusAlreadyExists:
+		return "duplicate"
+	case StatusPermissionDenied:
+		return "forbidden"
+	case StatusResourceExhausted:
+		return "rateLimitExceeded"
+	case StatusFailedPrecondition:
+		return "failedPrecondition"
+	case StatusAborted:
+		return "aborted"
+	case StatusOutOfRange:
+		return "invalid"
+	case StatusUnimplemented:
+		return "notImplemented"
+	case StatusInternal:
+		return "internalError"
+	case StatusUnavailable:
+		return "backendError"
+	case StatusUnauthenticated:
+		return "unauthorized"
+	default:
+		return "unknown"
+	}
+}
+
+// NewErrorDetail builds a Google REST error body with legacy errors[] and
+// google.rpc.ErrorInfo details populated for client compatibility.
+func NewErrorDetail(httpCode int, statusName, message string) ErrorDetail {
+	reason := errorReason(statusName)
+	info, _ := json.Marshal(ErrorInfoDetail{
+		Type:   "type.googleapis.com/google.rpc.ErrorInfo",
+		Reason: reason,
+		Domain: "googleapis.com",
+	})
+	return ErrorDetail{
+		Code:    httpCode,
+		Message: message,
+		Errors: []ErrorItem{{
+			Domain:  "global",
+			Reason:  reason,
+			Message: message,
+		}},
+		Status:  statusName,
+		Details: []json.RawMessage{info},
+	}
 }
 
 // WriteREST writes a Google-style JSON error to w.
 func WriteREST(w http.ResponseWriter, httpCode int, statusName, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if statusName == StatusUnauthenticated || httpCode == http.StatusUnauthorized {
+		if w.Header().Get("WWW-Authenticate") == "" {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="https://accounts.google.com/"`)
+		}
+	}
 	w.WriteHeader(httpCode)
-	_ = json.NewEncoder(w).Encode(ErrorBody{Error: ErrorDetail{
-		Code:    httpCode,
-		Message: message,
-		Status:  statusName,
-	}})
+	_ = json.NewEncoder(w).Encode(ErrorBody{Error: NewErrorDetail(httpCode, statusName, message)})
 }
 
 // Unauthenticated writes HTTP 401 UNAUTHENTICATED.

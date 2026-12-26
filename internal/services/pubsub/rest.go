@@ -553,6 +553,16 @@ func (h *restHandler) patchSubscription(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if updateMask != "" {
+		for _, part := range strings.Split(updateMask, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if !validSubscriptionUpdateMaskField(part) {
+				gcperrors.InvalidArgument(w, "invalid updateMask field: "+part)
+				return
+			}
+		}
 		maskField := func(field string) bool {
 			for _, part := range strings.Split(updateMask, ",") {
 				part = strings.TrimSpace(part)
@@ -1086,6 +1096,24 @@ func snapshotJSON(s *store.PubSubSnapshot) map[string]any {
 	}
 }
 
+func validSubscriptionUpdateMaskField(part string) bool {
+	field := part
+	if idx := strings.IndexByte(field, '.'); idx >= 0 {
+		field = field[:idx]
+	}
+	switch field {
+	case "ackDeadlineSeconds", "pushConfig", "labels", "filter",
+		"enableExactlyOnceDelivery", "deadLetterPolicy",
+		"messageRetentionDuration", "retainAckedMessages",
+		"retryPolicy", "enableMessageOrdering", "expirationPolicy",
+		"detached", "topicMessageRetentionDuration", "bigqueryConfig",
+		"cloudStorageConfig":
+		return true
+	default:
+		return false
+	}
+}
+
 func subscriptionJSON(sub *store.PubSubSubscription) map[string]any {
 	labels := sub.Labels
 	if labels == nil {
@@ -1097,6 +1125,9 @@ func subscriptionJSON(sub *store.PubSubSubscription) map[string]any {
 		"ackDeadlineSeconds":        sub.AckDeadlineSeconds,
 		"labels":                    labels,
 		"enableExactlyOnceDelivery": sub.EnableExactlyOnceDelivery,
+		"state":                     "ACTIVE",
+		"messageRetentionDuration":  "604800s",
+		"expirationPolicy":          map[string]any{"ttl": "2678400s"},
 	}
 	if sub.Filter != "" {
 		out["filter"] = sub.Filter

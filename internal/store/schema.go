@@ -328,6 +328,9 @@ CREATE TABLE IF NOT EXISTS scheduler_jobs (
   oidc_audience TEXT NOT NULL DEFAULT '',
   next_run_time TEXT NOT NULL DEFAULT '',
   last_attempt_time TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  retry_config_json TEXT NOT NULL DEFAULT '',
+  attempt_deadline TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

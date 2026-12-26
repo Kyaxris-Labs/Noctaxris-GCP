@@ -147,6 +147,10 @@ func (s *Service) createJob(w http.ResponseWriter, r *http.Request, p authn.Prin
 		return
 	}
 	job := parseJobBody(project, location, jobID, body)
+	if err := validateSchedulerJobName(body, project, location, jobID); err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
 	if err := validateSchedulerJob(job); err != nil {
 		gcperrors.InvalidArgument(w, err.Error())
 		return
@@ -339,6 +343,10 @@ func (s *Service) patchJob(w http.ResponseWriter, r *http.Request, p authn.Princ
 		return false
 	}
 	updated := existing
+	if err := validateSchedulerJobName(body, project, location, id); err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
 	if schedule, ok := body["schedule"].(string); ok && maskAllows("schedule") {
 		updated.Schedule = schedule
 	}
@@ -347,6 +355,16 @@ func (s *Service) patchJob(w http.ResponseWriter, r *http.Request, p authn.Princ
 	}
 	if state, ok := body["state"].(string); ok && maskAllows("state") {
 		updated.State = state
+	}
+	if desc, ok := body["description"].(string); ok && maskAllows("description") {
+		updated.Description = desc
+	}
+	if deadline, ok := body["attemptDeadline"].(string); ok && maskAllows("attemptDeadline") {
+		updated.AttemptDeadline = deadline
+	}
+	if rc, ok := body["retryConfig"].(map[string]any); ok && maskAllows("retryConfig") {
+		raw, _ := json.Marshal(rc)
+		updated.RetryConfigJSON = string(raw)
 	}
 	if ht, ok := body["httpTarget"].(map[string]any); ok && maskAllows("httpTarget") {
 		updated.HTTPTargetJSON = mergeSchedulerHTTPTarget(existing.HTTPTargetJSON, ht, maskParts)
@@ -628,13 +646,25 @@ func authTokenFieldPresent(raw json.RawMessage) bool {
 	return s != "" && s != "null"
 }
 
+func validateSchedulerJobName(body map[string]any, project, location, jobID string) error {
+	raw, ok := body["name"].(string)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	want := jobName(project, location, jobID)
+	if strings.TrimSpace(raw) != want {
+		return fmt.Errorf("job name must match %s", want)
+	}
+	return nil
+}
+
 func validSchedulerUpdateMaskField(part string) bool {
 	field := part
 	if idx := strings.IndexByte(field, '.'); idx >= 0 {
 		field = field[:idx]
 	}
 	switch field {
-	case "schedule", "timeZone", "state", "httpTarget", "pubsubTarget":
+	case "schedule", "timeZone", "state", "httpTarget", "pubsubTarget", "description", "retryConfig", "attemptDeadline":
 		return true
 	default:
 		return false
@@ -645,6 +675,44 @@ func validateSchedulerJob(job store.SchedulerJob) error {
 	schedule := strings.TrimSpace(job.Schedule)
 	if schedule == "" {
 		return fmt.Errorf("schedule is required")
+	}
+	switch strings.TrimSpace(job.State) {
+	case "", "ENABLED", "PAUSED", "STATE_UNSPECIFIED":
+	default:
+		return fmt.Errorf("invalid state %q", job.State)
+	}
+	if deadline := strings.TrimSpace(job.AttemptDeadline); deadline != "" {
+		d, err := time.ParseDuration(deadline)
+		if err != nil || d <= 0 || d > 30*time.Minute {
+			return fmt.Errorf("invalid attemptDeadline %q", job.AttemptDeadline)
+		}
+	}
+	if rc := strings.TrimSpace(job.RetryConfigJSON); rc != "" {
+		var cfg struct {
+			MaxRetryDuration string `json:"maxRetryDuration"`
+			MinBackoff       string `json:"minBackoff"`
+			MaxBackoff       string `json:"maxBackoff"`
+			MaxDoublings     *int   `json:"maxDoublings"`
+			RetryCount       *int   `json:"retryCount"`
+		}
+		if err := json.Unmarshal([]byte(rc), &cfg); err != nil {
+			return fmt.Errorf("invalid retryConfig")
+		}
+		for _, value := range []string{cfg.MaxRetryDuration, cfg.MinBackoff, cfg.MaxBackoff} {
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			d, err := time.ParseDuration(value)
+			if err != nil || d < 0 {
+				return fmt.Errorf("invalid retryConfig duration %q", value)
+			}
+		}
+		if cfg.MaxDoublings != nil && *cfg.MaxDoublings < 0 {
+			return fmt.Errorf("invalid retryConfig.maxDoublings")
+		}
+		if cfg.RetryCount != nil && *cfg.RetryCount < 0 {
+			return fmt.Errorf("invalid retryConfig.retryCount")
+		}
 	}
 	tz := strings.TrimSpace(job.TimeZone)
 	if tz != "" {
@@ -702,8 +770,11 @@ func parseJobBody(project, location, jobID string, body map[string]any) store.Sc
 	schedule, _ := body["schedule"].(string)
 	tz, _ := body["timeZone"].(string)
 	state, _ := body["state"].(string)
+	description, _ := body["description"].(string)
+	attemptDeadline, _ := body["attemptDeadline"].(string)
 	httpJSON := ""
 	pubsubJSON := ""
+	retryJSON := ""
 	oidcAud := ""
 	if ht, ok := body["httpTarget"].(map[string]any); ok {
 		raw, _ := json.Marshal(ht)
@@ -714,6 +785,10 @@ func parseJobBody(project, location, jobID string, body map[string]any) store.Sc
 		raw, _ := json.Marshal(pt)
 		pubsubJSON = string(raw)
 	}
+	if rc, ok := body["retryConfig"].(map[string]any); ok {
+		raw, _ := json.Marshal(rc)
+		retryJSON = string(raw)
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	return store.SchedulerJob{
 		Name:             jobName(project, location, jobID),
@@ -723,6 +798,9 @@ func parseJobBody(project, location, jobID string, body map[string]any) store.Sc
 		Schedule:         schedule,
 		TimeZone:         tz,
 		State:            state,
+		Description:      description,
+		AttemptDeadline:  attemptDeadline,
+		RetryConfigJSON:  retryJSON,
 		HTTPTargetJSON:   httpJSON,
 		PubsubTargetJSON: pubsubJSON,
 		OIDCAudience:     oidcAud,
@@ -739,6 +817,17 @@ func toJobJSON(job store.SchedulerJob) map[string]any {
 		"timeZone":       job.TimeZone,
 		"state":          job.State,
 		"userUpdateTime": job.UpdatedAt,
+	}
+	if job.Description != "" {
+		out["description"] = job.Description
+	}
+	if job.AttemptDeadline != "" {
+		out["attemptDeadline"] = job.AttemptDeadline
+	}
+	if strings.TrimSpace(job.RetryConfigJSON) != "" {
+		var rc any
+		_ = json.Unmarshal([]byte(job.RetryConfigJSON), &rc)
+		out["retryConfig"] = rc
 	}
 	if job.LastAttemptTime != "" {
 		out["lastAttemptTime"] = job.LastAttemptTime

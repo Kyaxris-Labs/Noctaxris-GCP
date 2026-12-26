@@ -113,7 +113,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>IAM</td>
-      <td>Service accounts/keys; WIF pool/provider CRUD + PATCH <code>oidc.allowedAudiences</code>; STS <code>POST /v1/token</code> (theatre default; opt-in RS256 verify + lab <code>oidc-lab</code> issuer; STS unrestricted under VPC-SC); TokenCreator <code>generateAccessToken</code> / <code>generateIdToken</code> / <code>signBlob</code> / <code>signJwt</code> (<code>getOpenIdToken</code> + OpenIdTokenCreator; including <code>iamcredentials.googleapis.com</code> alias; optional VPC-SC); <code>request.time</code> CEL on lab clock; project custom roles CRUD + <code>:undelete</code>; allow-policy Evaluate + <code>testIamPermissions</code>; lab IAM binding allowlist; optional Org Policy deny on key create.</td>
+      <td>Service accounts/keys; WIF pool/provider CRUD + PATCH <code>oidc.allowedAudiences</code>; STS <code>POST /v1/token</code> (theatre default; opt-in RS256 verify + lab <code>oidc-lab</code> issuer; project-number/project-id audience equivalence; STS unrestricted under VPC-SC); TokenCreator <code>generateAccessToken</code> / <code>generateIdToken</code> / <code>signBlob</code> / <code>signJwt</code> (<code>getOpenIdToken</code> + OpenIdTokenCreator; including <code>iamcredentials.googleapis.com</code> alias; optional VPC-SC); <code>request.time</code> CEL on lab clock; predefined <code>/v1/roles</code> list/get + project custom roles CRUD + <code>:undelete</code>; allow-policy Evaluate + <code>testIamPermissions</code>; lab IAM binding allowlist; optional Org Policy deny on key create.</td>
       <td>Third-party OIDC issuers outside lab <code>oidc-lab</code> + egress-gated JWKS; org custom roles; PKCS#1 signBlob.</td>
     </tr>
     <tr>
@@ -140,8 +140,8 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     <tr>
       <td rowspan="10" align="center" valign="middle">Data</td>
       <td>Cloud Storage</td>
-      <td>JSON API v1 objects/buckets (including JSON <code>versions=true</code> generation listing, persisted bucket versioning flag, <code>etag</code>/project number/absolute links, list pagination, offsets/glob filters, media Range/conditional headers, and millisecond RFC 3339 timestamps); bucket IAM with anonymous <code>allUsers</code> JSON access; V4 HMAC signed URL; XML HMAC List/Get/Put + <code>hmacKeys</code> CRUD; <code>retentionPolicy</code> fail-closed delete/overwrite.</td>
-      <td>Object ACLs; soft delete / lifecycle enforce; RSA GOOG4 signed URLs via signBlob.</td>
+      <td>JSON API v1 objects/buckets (including JSON <code>versions=true</code> generation listing, persisted bucket versioning flag, <code>etag</code>/project number/absolute links, list pagination, offsets/glob filters, media Range/conditional headers, and millisecond RFC 3339 timestamps); bucket/object ACL subresource CRUD (SQLite-persisted across restarts); project serviceAccount; bucket IAM with anonymous <code>allUsers</code> JSON access; V4 HMAC signed URL; XML HMAC List/Get/Put + <code>hmacKeys</code> CRUD; <code>retentionPolicy</code> fail-closed delete/overwrite.</td>
+      <td>Soft delete / lifecycle enforce; RSA GOOG4 signed URLs via signBlob.</td>
     </tr>
     <tr>
       <td>Pub/Sub</td>
@@ -150,8 +150,8 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>Firestore</td>
-      <td>gRPC Firestore v1; REST GET/PATCH/POST; atomic Commit + BatchWrite (<code>FIRESTORE_EMULATOR_HOST</code>); Identity Toolkit users read/write only <code>users/{uid}</code>.</td>
-      <td>Multi-database ids beyond <code>(default)</code>; Listen / realtime.</td>
+      <td>gRPC Firestore v1; named databases (<code>(default)</code> plus <code>[A-Za-z0-9_-]</code> ids persisted in SQLite); REST databases list/get/create, named database document CRUD/list, query, Commit, batchGet, runQuery, listCollectionIds; atomic Commit + BatchWrite (<code>FIRESTORE_EMULATOR_HOST</code>); Identity Toolkit users read/write restricted to <code>(default)</code> <code>users/{uid}</code>.</td>
+      <td>Listen / realtime.</td>
     </tr>
     <tr>
       <td>Datastore</td>
@@ -222,7 +222,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>Cloud Run</td>
-      <td>Admin API v2 services/jobs, locations, traffic, IAM + service <code>testIamPermissions</code>, top-level annotations/ingress, <code>:invoke</code> status/delay; Admin v2 GET/list <code>uri</code> uses request Host; fixture fields stripped from responses; <code>invokerIamDisabled</code> from body or template annotation; default compute SA ensured for empty templates; nested long-lived HTTP (lab bridge + <code>/run/</code> proxy) when the template has ports/command/args; Binary Authorization admit; IMDS metadata; nested DinD on by default in Compose.</td>
+      <td>Admin API v2 services/jobs, locations, operations, revision list/get, traffic, IAM + service <code>testIamPermissions</code>, top-level annotations/ingress, <code>:invoke</code> status/delay and IAM-gated anonymous invoke; Admin v2 GET/list <code>uri</code> uses request Host; fixture fields stripped from responses; <code>invokerIamDisabled</code> from body or template annotation; default compute SA ensured for empty templates; nested long-lived HTTP (lab bridge + <code>/run/</code> proxy) when the template has ports/command/args; Binary Authorization admit; IMDS metadata; nested DinD on by default in Compose.</td>
       <td>Scale-to-zero, readiness probes, revision traffic split; traffic percent enforce beyond metadata.</td>
     </tr>
     <tr>
@@ -232,7 +232,7 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     </tr>
     <tr>
       <td>Cloud Scheduler</td>
-      <td>Jobs CRUD + pagination, 5-field cron next-run and input validation, pause/resume, OIDC/OAuth token config, nested <code>updateMask</code> merging; catcher records minted <code>Authorization</code>; SSRF-gated httpTarget.</td>
+      <td>Jobs CRUD + pagination, 5-field cron next-run, description/retryConfig/attemptDeadline persistence, input validation, pause/resume, OIDC/OAuth token config, nested <code>updateMask</code> merging; catcher records minted <code>Authorization</code>; SSRF-gated httpTarget.</td>
       <td>Full cron calendar depth; App Engine routing fidelity.</td>
     </tr>
     <tr>
@@ -259,8 +259,8 @@ Open the service matrix for detailed actions and gaps. Full notes and CLI smoke:
     <tr>
       <td rowspan="1" align="center" valign="middle">Policy</td>
       <td>Access Context Manager</td>
-      <td>accessPolicies + servicePerimeters CRUD theatre; optional <code>NOCTAXRIS_GCP_VPCSC_ENFORCE</code> cross-perimeter deny on GCS/Pub/Sub/KMS decrypt and IAM Credentials <code>generateAccessToken</code> / <code>signBlob</code> / <code>signJwt</code> (STS unrestricted).</td>
-      <td>Access levels; ingress/egress eval; bridge perimeters; network context.</td>
+      <td>accessPolicies + servicePerimeters CRUD theatre, accessLevels CRUD theatre (in-memory), pagination; optional <code>NOCTAXRIS_GCP_VPCSC_ENFORCE</code> cross-perimeter deny on GCS/Pub/Sub/KMS decrypt and IAM Credentials <code>generateAccessToken</code> / <code>signBlob</code> / <code>signJwt</code> (STS unrestricted).</td>
+      <td>Access level condition evaluation; ingress/egress eval; bridge perimeters; network context.</td>
     </tr>
     <tr>
       <td rowspan="6" align="center" valign="middle">Networking</td>

@@ -176,8 +176,19 @@ func toolkitUID(p authn.Principal) string {
 // ownUsersDoc allows only documents whose path under /documents/ is exactly users/{uid}.
 // Suffix containment is rejected so nested collectionIds/documentIds cannot bypass.
 func ownUsersDoc(path, uid string) bool {
+	return ownUsersDocInProject(path, uid, "")
+}
+
+func ownUsersDocInProject(path, uid, projectID string) bool {
 	uid = strings.TrimSpace(uid)
 	if uid == "" || strings.Contains(uid, "/") {
+		return false
+	}
+	p, databaseID, _, _, err := parseDocumentName(path)
+	if err != nil || databaseID != defaultDatabaseID {
+		return false
+	}
+	if projectID != "" && p != projectID {
 		return false
 	}
 	idx := strings.Index(path, "/documents/")
@@ -200,7 +211,7 @@ func (s *Service) authorizeReadPrincipal(p authn.Principal, projectID, path stri
 
 func (s *Service) authorizeOwnerOrIAM(p authn.Principal, permission, projectID, path string) error {
 	if isIdentityToolkitUser(p) {
-		if !ownUsersDoc(path, toolkitUID(p)) {
+		if !ownUsersDocInProject(path, toolkitUID(p), projectID) {
 			return status.Error(codes.PermissionDenied, "The caller does not have permission.")
 		}
 		return nil
@@ -242,6 +253,71 @@ func (s *Service) authorizeCtx(ctx context.Context, check func(authn.Principal) 
 	return check(p)
 }
 
+const (
+	defaultDatabaseID   = "(default)"
+	maxDatabaseIDLength = 63
+)
+
+// validateDatabaseID accepts (default) or a bounded identifier using letters, digits, hyphen, or underscore.
+func validateDatabaseID(databaseID string) error {
+	if databaseID == defaultDatabaseID {
+		return nil
+	}
+	if databaseID == "" {
+		return fmt.Errorf("database id is required")
+	}
+	if len(databaseID) > maxDatabaseIDLength {
+		return fmt.Errorf("invalid database id %q: exceeds %d characters", databaseID, maxDatabaseIDLength)
+	}
+	for i := 0; i < len(databaseID); i++ {
+		c := databaseID[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return fmt.Errorf("invalid database id %q", databaseID)
+	}
+	return nil
+}
+
+func databaseResourceName(projectID, databaseID string) string {
+	return "projects/" + projectID + "/databases/" + databaseID
+}
+
+// parseDatabaseName parses projects/{project}/databases/{database}.
+func parseDatabaseName(name string) (projectID, databaseID string, err error) {
+	parts := strings.Split(name, "/")
+	if len(parts) != 4 || parts[0] != "projects" || parts[1] == "" || parts[2] != "databases" || parts[3] == "" {
+		return "", "", fmt.Errorf("invalid database name %q", name)
+	}
+	if err := validateDatabaseID(parts[3]); err != nil {
+		return "", "", err
+	}
+	return parts[1], parts[3], nil
+}
+
+// parseDocumentsParent parses a parent rooted at projects/{project}/databases/{database}/documents,
+// optionally followed by a document path (even number of segments).
+func parseDocumentsParent(parent string) (projectID, databaseID string, err error) {
+	trimmed := strings.TrimRight(parent, "/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) < 5 || parts[0] != "projects" || parts[1] == "" || parts[2] != "databases" || parts[3] == "" || parts[4] != "documents" {
+		return "", "", fmt.Errorf("invalid parent %q", parent)
+	}
+	if err := validateDatabaseID(parts[3]); err != nil {
+		return "", "", err
+	}
+	rest := parts[5:]
+	if len(rest)%2 != 0 {
+		return "", "", fmt.Errorf("invalid parent %q", parent)
+	}
+	for _, seg := range rest {
+		if seg == "" {
+			return "", "", fmt.Errorf("invalid parent %q", parent)
+		}
+	}
+	return parts[1], parts[3], nil
+}
+
 func projectFromName(name string) (string, error) {
 	parts := strings.Split(name, "/")
 	if len(parts) < 2 || parts[0] != "projects" || parts[1] == "" {
@@ -250,35 +326,71 @@ func projectFromName(name string) (string, error) {
 	return parts[1], nil
 }
 
+// parseDocumentName parses
+// projects/{project}/databases/{database}/documents/{collection}/{doc}[/...].
+func parseDocumentName(name string) (projectID, databaseID, collectionID, documentID string, err error) {
+	parts := strings.Split(name, "/")
+	if len(parts) < 7 || parts[0] != "projects" || parts[1] == "" || parts[2] != "databases" || parts[3] == "" || parts[4] != "documents" {
+		return "", "", "", "", fmt.Errorf("invalid document name %q", name)
+	}
+	if err := validateDatabaseID(parts[3]); err != nil {
+		return "", "", "", "", err
+	}
+	rest := parts[5:]
+	if len(rest) < 2 || len(rest)%2 != 0 {
+		return "", "", "", "", fmt.Errorf("invalid document path in %q", name)
+	}
+	for _, seg := range rest {
+		if seg == "" {
+			return "", "", "", "", fmt.Errorf("invalid document path in %q", name)
+		}
+	}
+	collectionID = rest[len(rest)-2]
+	documentID = rest[len(rest)-1]
+	return parts[1], parts[3], collectionID, documentID, nil
+}
+
 func parseDocPath(name string) (projectID, collectionID, documentID string, err error) {
-	// projects/{p}/databases/(default)/documents/{collection}/{doc}[/...]
-	const marker = "/documents/"
-	i := strings.Index(name, marker)
-	if i < 0 || !strings.HasPrefix(name, "projects/") {
-		return "", "", "", fmt.Errorf("invalid document name %q", name)
-	}
-	projectID, err = projectFromName(name)
-	if err != nil {
-		return "", "", "", err
-	}
-	rest := name[i+len(marker):]
-	segs := strings.Split(rest, "/")
-	if len(segs) < 2 || len(segs)%2 != 0 {
-		return "", "", "", fmt.Errorf("invalid document path in %q", name)
-	}
-	collectionID = segs[len(segs)-2]
-	documentID = segs[len(segs)-1]
-	return projectID, collectionID, documentID, nil
+	projectID, _, collectionID, documentID, err = parseDocumentName(name)
+	return projectID, collectionID, documentID, err
 }
 
 // requireDocInProject ensures a document path belongs to the authorized project.
 func requireDocInProject(path, projectID string) error {
-	p, err := projectFromName(path)
+	p, _, _, _, err := parseDocumentName(path)
 	if err != nil {
 		return err
 	}
 	if p != projectID {
 		return fmt.Errorf("document %q is not in project %q", path, projectID)
+	}
+	return nil
+}
+
+// requireDocInProjectDatabase ensures a document path belongs to the authorized project and database.
+func requireDocInProjectDatabase(path, projectID, databaseID string) error {
+	p, db, _, _, err := parseDocumentName(path)
+	if err != nil {
+		return err
+	}
+	if p != projectID {
+		return fmt.Errorf("document %q is not in project %q", path, projectID)
+	}
+	if db != databaseID {
+		return fmt.Errorf("document %q is not in database %q", path, databaseID)
+	}
+	return nil
+}
+
+func (s *Service) ensureFirestoreDatabase(projectID, databaseID string) error {
+	if projectID == "" || databaseID == "" || databaseID == defaultDatabaseID {
+		return nil
+	}
+	if err := validateDatabaseID(databaseID); err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	if _, err := s.Store.EnsureFirestoreDatabase(projectID, databaseID); err != nil {
+		return status.Errorf(codes.Internal, "firestore database metadata: %v", err)
 	}
 	return nil
 }
@@ -371,7 +483,7 @@ func (s *Service) GetDocument(ctx context.Context, req *firestorepb.GetDocumentR
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
-	projectID, _, _, err := parseDocPath(req.GetName())
+	projectID, _, _, _, err := parseDocumentName(req.GetName())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -395,7 +507,7 @@ func (s *Service) CreateDocument(ctx context.Context, req *firestorepb.CreateDoc
 	if parent == "" || coll == "" || req.GetDocument() == nil {
 		return nil, status.Error(codes.InvalidArgument, "parent, collection_id, and document are required")
 	}
-	projectID, err := projectFromName(parent)
+	projectID, databaseID, err := parseDocumentsParent(parent)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -424,6 +536,9 @@ func (s *Service) CreateDocument(ctx context.Context, req *firestorepb.CreateDoc
 	if err := s.Store.PutFirestoreDoc(d); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
+	if err := s.ensureFirestoreDatabase(projectID, databaseID); err != nil {
+		return nil, err
+	}
 	return s.toProto(d)
 }
 
@@ -434,7 +549,7 @@ func (s *Service) UpdateDocument(ctx context.Context, req *firestorepb.UpdateDoc
 	if doc == nil || doc.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "document.name is required")
 	}
-	projectID, coll, docID, err := parseDocPath(doc.GetName())
+	projectID, databaseID, coll, docID, err := parseDocumentName(doc.GetName())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -460,6 +575,9 @@ func (s *Service) UpdateDocument(ctx context.Context, req *firestorepb.UpdateDoc
 	if err := s.Store.PutFirestoreDoc(d); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
+	if err := s.ensureFirestoreDatabase(projectID, databaseID); err != nil {
+		return nil, err
+	}
 	return s.toProto(d)
 }
 
@@ -468,7 +586,7 @@ func (s *Service) DeleteDocument(ctx context.Context, req *firestorepb.DeleteDoc
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "name is required")
 	}
-	projectID, _, _, err := parseDocPath(req.GetName())
+	projectID, databaseID, _, _, err := parseDocumentName(req.GetName())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -482,6 +600,9 @@ func (s *Service) DeleteDocument(ctx context.Context, req *firestorepb.DeleteDoc
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "Document '%s' not found", req.GetName())
 	}
+	if err := s.ensureFirestoreDatabase(projectID, databaseID); err != nil {
+		return nil, err
+	}
 	return &emptypb.Empty{}, nil
 }
 
@@ -492,7 +613,7 @@ func (s *Service) ListDocuments(ctx context.Context, req *firestorepb.ListDocume
 	if parent == "" || coll == "" {
 		return nil, status.Error(codes.InvalidArgument, "parent and collection_id are required")
 	}
-	projectID, err := projectFromName(parent)
+	projectID, _, err := parseDocumentsParent(parent)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -520,12 +641,12 @@ func (s *Service) BatchGetDocuments(req *firestorepb.BatchGetDocumentsRequest, s
 	if len(req.GetDocuments()) == 0 {
 		return status.Error(codes.InvalidArgument, "documents is required")
 	}
-	var projectID string
+	var projectID, databaseID string
 	var err error
 	if db := strings.TrimSpace(req.GetDatabase()); db != "" {
-		projectID, err = projectFromName(db)
+		projectID, databaseID, err = parseDatabaseName(db)
 	} else {
-		projectID, err = projectFromName(req.GetDocuments()[0])
+		projectID, databaseID, _, _, err = parseDocumentName(req.GetDocuments()[0])
 	}
 	if err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
@@ -534,7 +655,7 @@ func (s *Service) BatchGetDocuments(req *firestorepb.BatchGetDocumentsRequest, s
 		return err
 	}
 	for _, name := range req.GetDocuments() {
-		if err := requireDocInProject(name, projectID); err != nil {
+		if err := requireDocInProjectDatabase(name, projectID, databaseID); err != nil {
 			return status.Error(codes.InvalidArgument, err.Error())
 		}
 	}
@@ -572,7 +693,7 @@ func (s *Service) BatchWrite(ctx context.Context, req *firestorepb.BatchWriteReq
 	if req.GetDatabase() == "" {
 		return nil, status.Error(codes.InvalidArgument, "database is required")
 	}
-	projectID, err := projectFromName(req.GetDatabase())
+	projectID, databaseID, err := parseDatabaseName(req.GetDatabase())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -581,17 +702,26 @@ func (s *Service) BatchWrite(ctx context.Context, req *firestorepb.BatchWriteReq
 	}
 	for _, w := range req.GetWrites() {
 		if path := writeDocPath(w); path != "" {
-			if err := requireDocInProject(path, projectID); err != nil {
+			if err := requireDocInProjectDatabase(path, projectID, databaseID); err != nil {
 				return nil, status.Error(codes.InvalidArgument, err.Error())
 			}
 		}
 	}
 	statusOut := make([]*rpcstatus.Status, 0, len(req.GetWrites()))
 	writeResults := make([]*firestorepb.WriteResult, 0, len(req.GetWrites()))
+	anyApplied := false
 	for _, w := range req.GetWrites() {
 		wr, st := s.applyWrite(projectID, w)
 		statusOut = append(statusOut, st)
 		writeResults = append(writeResults, wr)
+		if st.GetCode() == int32(codes.OK) {
+			anyApplied = true
+		}
+	}
+	if anyApplied {
+		if err := s.ensureFirestoreDatabase(projectID, databaseID); err != nil {
+			return nil, err
+		}
 	}
 	return &firestorepb.BatchWriteResponse{WriteResults: writeResults, Status: statusOut}, nil
 }
@@ -697,7 +827,7 @@ func (s *Service) Commit(ctx context.Context, req *firestorepb.CommitRequest) (*
 	if req.GetDatabase() == "" {
 		return nil, status.Error(codes.InvalidArgument, "database is required")
 	}
-	projectID, err := projectFromName(req.GetDatabase())
+	projectID, databaseID, err := parseDatabaseName(req.GetDatabase())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -706,13 +836,14 @@ func (s *Service) Commit(ctx context.Context, req *firestorepb.CommitRequest) (*
 	}
 	for _, w := range req.GetWrites() {
 		if path := writeDocPath(w); path != "" {
-			if err := requireDocInProject(path, projectID); err != nil {
+			if err := requireDocInProjectDatabase(path, projectID, databaseID); err != nil {
 				return nil, status.Error(codes.InvalidArgument, err.Error())
 			}
 		}
 	}
+	canonicalDatabase := databaseResourceName(projectID, databaseID)
 	if len(req.GetTransaction()) > 0 {
-		ok, err := s.Store.ConsumeFirestoreTransaction(string(req.GetTransaction()), req.GetDatabase())
+		ok, err := s.Store.ConsumeFirestoreTransaction(string(req.GetTransaction()), canonicalDatabase)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "%v", err)
 		}
@@ -742,6 +873,11 @@ func (s *Service) Commit(ctx context.Context, req *firestorepb.CommitRequest) (*
 	}
 	if err := s.Store.ApplyFirestoreWritesAtomic(puts, deletes); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
+	}
+	if len(puts) > 0 || len(deletes) > 0 {
+		if err := s.ensureFirestoreDatabase(projectID, databaseID); err != nil {
+			return nil, err
+		}
 	}
 	return &firestorepb.CommitResponse{WriteResults: results, CommitTime: now}, nil
 }
@@ -864,7 +1000,7 @@ func (s *Service) RunQuery(req *firestorepb.RunQueryRequest, stream firestorepb.
 	if parent == "" {
 		return status.Error(codes.InvalidArgument, "parent is required")
 	}
-	projectID, err := projectFromName(parent)
+	projectID, databaseID, err := parseDocumentsParent(parent)
 	if err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -883,7 +1019,7 @@ func (s *Service) RunQuery(req *firestorepb.RunQueryRequest, stream firestorepb.
 	}
 	var docs []store.FirestoreDoc
 	if from.GetAllDescendants() {
-		docs, err = s.Store.ListFirestoreDocsByCollection(projectID, coll, 1000)
+		docs, err = s.Store.ListFirestoreDocsByCollectionInDatabase(projectID, databaseID, coll, 1000)
 	} else {
 		docs, err = s.Store.ListFirestoreDocs(projectID, parent, coll, 1000)
 	}
@@ -928,7 +1064,7 @@ func (s *Service) PartitionQuery(ctx context.Context, req *firestorepb.Partition
 	if parent == "" {
 		return nil, status.Error(codes.InvalidArgument, "parent is required")
 	}
-	projectID, err := projectFromName(parent)
+	projectID, _, err := parseDocumentsParent(parent)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -1231,7 +1367,7 @@ func (s *Service) BeginTransaction(ctx context.Context, req *firestorepb.BeginTr
 	if req.GetDatabase() == "" {
 		return nil, status.Error(codes.InvalidArgument, "database is required")
 	}
-	projectID, err := projectFromName(req.GetDatabase())
+	projectID, databaseID, err := parseDatabaseName(req.GetDatabase())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -1239,8 +1375,11 @@ func (s *Service) BeginTransaction(ctx context.Context, req *firestorepb.BeginTr
 		return nil, err
 	}
 	token := uuid.NewString()
-	if err := s.Store.PutFirestoreTransaction(token, req.GetDatabase(), projectID); err != nil {
+	if err := s.Store.PutFirestoreTransaction(token, databaseResourceName(projectID, databaseID), projectID); err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
+	}
+	if err := s.ensureFirestoreDatabase(projectID, databaseID); err != nil {
+		return nil, err
 	}
 	return &firestorepb.BeginTransactionResponse{Transaction: []byte(token)}, nil
 }
@@ -1253,14 +1392,14 @@ func (s *Service) Rollback(ctx context.Context, req *firestorepb.RollbackRequest
 	if len(req.GetTransaction()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "transaction is required")
 	}
-	projectID, err := projectFromName(req.GetDatabase())
+	projectID, databaseID, err := parseDatabaseName(req.GetDatabase())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	if _, err := s.require(ctx, "datastore.entities.update", projectID); err != nil {
 		return nil, err
 	}
-	ok, err := s.Store.DeleteFirestoreTransaction(string(req.GetTransaction()))
+	ok, err := s.Store.DeleteFirestoreTransactionForDatabase(string(req.GetTransaction()), databaseResourceName(projectID, databaseID))
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}

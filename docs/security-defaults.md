@@ -81,8 +81,21 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   (not only email-shaped) so values cannot match `serviceAccount:` or `wif:` IAM
   bindings. Disabled users' id tokens are rejected. Toolkit Bearers are not
   treated as `allUsers` / `allAuthenticatedUsers`. Custom tokens are not
-  control-plane Bearers. Unsigned (`alg: none`) id tokens are rejected.
-- Missing or invalid credentials return Google JSON `UNAUTHENTICATED` (HTTP 401).
+  control-plane Bearers. Unsigned (`alg: none`) id tokens are rejected. Secure
+  Token refresh returns a distinct `access_token` (registered as `user:{uid}`)
+  and `id_token` instead of reusing the ID token for both.
+- Missing or invalid credentials return Google JSON `UNAUTHENTICATED` (HTTP 401)
+  with `WWW-Authenticate: Bearer realm="https://accounts.google.com/"`. REST
+  error envelopes include legacy `error.errors[]` entries and a
+  `google.rpc.ErrorInfo` entry in `error.details[]`.
+- Browser CORS preflight requests (`OPTIONS` with `Origin` or
+  `Access-Control-Request-Method`) are answered with `204`, echoing origin,
+  requested method, and requested headers before the Bearer gate. Browser
+  requests still need credentials for protected APIs.
+- WIF allowed-audience matching treats project-number and project-id forms of
+  `projects/{project}` (with or without `//iam.googleapis.com/`) as equivalent.
+  OAuth JWT bearer error descriptions no longer include internal `oauth jwt`
+  prefixes.
 - GCS XML HMAC (`Authorization: GOOG4-HMAC-SHA256`) is separate from Bearer. When Host
   is `storage.googleapis.com` and the path has been rewritten to `/storage/xml/...`,
   signature verify still accepts the wire path `/{bucket}/{object}` (see

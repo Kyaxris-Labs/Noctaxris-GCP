@@ -6,10 +6,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authz"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/restlab"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 	"github.com/google/uuid"
 )
@@ -19,6 +21,9 @@ import (
 type Service struct {
 	Store *store.Store
 	Authz *authz.Evaluator
+
+	mu           sync.Mutex
+	accessLevels map[string]map[string]map[string]any
 }
 
 type principalFunc func(*http.Request) (authn.Principal, bool)
@@ -39,6 +44,11 @@ func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("GET /v1/accessPolicies/{policy}/servicePerimeters/{perimeter}", s.wrap(principalFrom, s.getPerimeter))
 	mux.HandleFunc("PATCH /v1/accessPolicies/{policy}/servicePerimeters/{perimeter}", s.wrap(principalFrom, s.patchPerimeter))
 	mux.HandleFunc("DELETE /v1/accessPolicies/{policy}/servicePerimeters/{perimeter}", s.wrap(principalFrom, s.deletePerimeter))
+	mux.HandleFunc("GET /v1/accessPolicies/{policy}/accessLevels", s.wrap(principalFrom, s.listAccessLevels))
+	mux.HandleFunc("POST /v1/accessPolicies/{policy}/accessLevels", s.wrap(principalFrom, s.createAccessLevel))
+	mux.HandleFunc("GET /v1/accessPolicies/{policy}/accessLevels/{level}", s.wrap(principalFrom, s.getAccessLevel))
+	mux.HandleFunc("PATCH /v1/accessPolicies/{policy}/accessLevels/{level}", s.wrap(principalFrom, s.patchAccessLevel))
+	mux.HandleFunc("DELETE /v1/accessPolicies/{policy}/accessLevels/{level}", s.wrap(principalFrom, s.deleteAccessLevel))
 	mux.HandleFunc("GET /v1/operations/{operation}", s.wrap(principalFrom, s.getOperation))
 }
 
@@ -207,6 +217,11 @@ func (s *Service) listPolicies(w http.ResponseWriter, r *http.Request, p authn.P
 		writeAuthzErr(w, err)
 		return
 	}
+	offset, limit, perr := restlab.ParsePageParams(r, 100, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	list, err := s.Store.ListAccessPolicies(parent)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -216,7 +231,12 @@ func (s *Service) listPolicies(w http.ResponseWriter, r *http.Request, p authn.P
 	for i := range list {
 		items = append(items, toPolicyJSON(list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"accessPolicies": items})
+	page, next := restlab.PageSlice(items, offset, limit)
+	out := map[string]any{"accessPolicies": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) getPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -395,6 +415,11 @@ func (s *Service) listPerimeters(w http.ResponseWriter, r *http.Request, p authn
 		writeAuthzErr(w, err)
 		return
 	}
+	offset, limit, perr := restlab.ParsePageParams(r, 100, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	list, err := s.Store.ListServicePerimeters(policyName)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -404,7 +429,12 @@ func (s *Service) listPerimeters(w http.ResponseWriter, r *http.Request, p authn
 	for i := range list {
 		items = append(items, toPerimeterJSON(list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"servicePerimeters": items})
+	page, next := restlab.PageSlice(items, offset, limit)
+	out := map[string]any{"servicePerimeters": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) getPerimeter(w http.ResponseWriter, r *http.Request, p authn.Principal) {

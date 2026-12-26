@@ -165,6 +165,10 @@ func (s *Service) createBuild(w http.ResponseWriter, r *http.Request, p authn.Pr
 	if !s.requireBuildServiceAccountActAs(w, p, project, body) {
 		return
 	}
+	if err := validateBuildSourceAndLogs(body); err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
 	buildID := store.NewCbBuildID()
 	name := buildName(project, location, buildID)
 	body["steps"] = ensureStepStatus(body["steps"], "WORKING")
@@ -405,6 +409,10 @@ func (s *Service) retryBuild(w http.ResponseWriter, r *http.Request, p authn.Pri
 		return
 	}
 	if !s.requireBuildServiceAccountActAs(w, p, project, cfg) {
+		return
+	}
+	if err := validateBuildSourceAndLogs(cfg); err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
 		return
 	}
 	retryLoc := src.Location

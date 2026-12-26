@@ -30,6 +30,10 @@ type BuildStep struct {
 	Env        []string
 	Script     string
 	SecretEnv  []string
+	// WorkspaceDir is the emulator-side directory where build source was
+	// materialized. ExecuteStep hooks can inspect it directly; nested engine
+	// containers still run with their own /workspace working directory.
+	WorkspaceDir string
 }
 
 // EngineRunner runs steps on the nested engine (same family as Cloud Run :invoke).
@@ -101,6 +105,10 @@ func (r *EngineRunner) Run(ctx context.Context, build store.CbBuild) error {
 	if err := r.enforcePrivatePoolEgress(cur); err != nil {
 		return r.failBuild(cur, err.Error())
 	}
+	workspaceDir, err := r.materializeBuildWorkspace(cur)
+	if err != nil {
+		return r.failBuild(cur, err.Error())
+	}
 	if r.ExecuteStep == nil && !r.engineReady() {
 		_, _, err := r.Store.PutCbBuildProgress(cur.Name, "WORKING", "nested engine not configured", "", "")
 		return err
@@ -141,6 +149,7 @@ func (r *EngineRunner) Run(ctx context.Context, build store.CbBuild) error {
 			return nil
 		}
 		cur = live
+		step.WorkspaceDir = workspaceDir
 		step, err = withSecretEnv(step, secretVals)
 		if err != nil {
 			cur.BuildJSON = markStepStatusAt(cur.BuildJSON, i, "FAILURE")
@@ -163,8 +172,32 @@ func (r *EngineRunner) Run(ctx context.Context, build store.CbBuild) error {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	jsonBody := store.MarkCbBuildStepsStatus(cur.BuildJSON, "SUCCESS")
-	_, _, err = r.Store.PutCbBuildProgress(cur.Name, "SUCCESS", "steps executed", jsonBody, now)
-	return err
+	return r.finalizeBuild(cur, "SUCCESS", "steps executed", jsonBody, now)
+}
+
+func (r *EngineRunner) materializeBuildWorkspace(b store.CbBuild) (string, error) {
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(b.BuildJSON), &cfg); err != nil {
+		return "", fmt.Errorf("INVALID_ARGUMENT: build JSON: %w", err)
+	}
+	spec, err := parseBuildSource(cfg)
+	if err != nil {
+		return "", fmt.Errorf("INVALID_ARGUMENT: %w", err)
+	}
+	if spec.kind == buildSourceNone {
+		return "", nil
+	}
+	if spec.kind != buildSourceStorage && spec.kind != buildSourceInline {
+		return "", fmt.Errorf("FAILED_PRECONDITION: source.%s is not supported offline", spec.kind)
+	}
+	dir, err := r.Store.ResetCbWorkspace(b.BuildID)
+	if err != nil {
+		return "", fmt.Errorf("FAILED_PRECONDITION: prepare build workspace: %w", err)
+	}
+	if err := materializeBuildSource(r.Store, spec, dir); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 func (r *EngineRunner) runOneStep(ctx context.Context, step BuildStep, extraHosts []string, networkName string) (string, error) {
@@ -357,8 +390,53 @@ func withSecretEnv(step BuildStep, secrets map[string]string) (BuildStep, error)
 func (r *EngineRunner) failBuild(cur store.CbBuild, detail string) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	body := store.MarkCbBuildStepsStatus(cur.BuildJSON, "FAILURE")
-	_, _, err := r.Store.PutCbBuildProgress(cur.Name, "FAILURE", detail, body, now)
+	return r.finalizeBuild(cur, "FAILURE", detail, body, now)
+}
+
+// finalizeBuild persists a terminal build state. When logsBucket is set, the
+// buffered build log is also written to the emulator Cloud Storage store at
+// log-<build-id>.txt. A missing or unwritable bucket fails the build closed
+// instead of silently dropping the requested log copy.
+func (r *EngineRunner) finalizeBuild(cur store.CbBuild, status, detail, buildJSON, finishTime string) error {
+	finalStatus := status
+	finalDetail := detail
+	bucket, bucketErr := logsBucketFromBuildJSON(cur.BuildJSON)
+	if bucketErr != nil {
+		if finalStatus == "SUCCESS" {
+			finalStatus = "FAILURE"
+		}
+		finalDetail = appendStatusDetail(finalDetail, "FAILED_PRECONDITION: logsBucket: "+bucketErr.Error())
+	} else if bucket != "" {
+		logsText, _, logsErr := r.Store.GetCbBuildLogs(cur.Name)
+		if logsErr != nil {
+			if finalStatus == "SUCCESS" {
+				finalStatus = "FAILURE"
+			}
+			finalDetail = appendStatusDetail(finalDetail, "FAILED_PRECONDITION: logsBucket: read buffered logs: "+logsErr.Error())
+		} else {
+			objectName := store.CbLogObjectName(cur.BuildID)
+			if _, putErr := r.Store.PutObjectBytes(bucket, objectName, "text/plain; charset=utf-8", []byte(logsText)); putErr != nil {
+				if finalStatus == "SUCCESS" {
+					finalStatus = "FAILURE"
+				}
+				finalDetail = appendStatusDetail(finalDetail, fmt.Sprintf("FAILED_PRECONDITION: logsBucket %q: %v", bucket, putErr))
+			}
+		}
+	}
+	_, _, err := r.Store.PutCbBuildProgress(cur.Name, finalStatus, finalDetail, buildJSON, finishTime)
 	return err
+}
+
+func appendStatusDetail(existing, extra string) string {
+	existing = strings.TrimSpace(existing)
+	extra = strings.TrimSpace(extra)
+	if existing == "" {
+		return extra
+	}
+	if extra == "" {
+		return existing
+	}
+	return existing + "; " + extra
 }
 
 func (r *EngineRunner) engineReady() bool {

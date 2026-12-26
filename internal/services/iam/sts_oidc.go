@@ -139,13 +139,15 @@ func (h *Handler) verifyOIDCSubjectTokenClaims(subjectToken string, prov store.W
 
 func audienceOK(claims map[string]any, prov store.WorkloadIdentityPoolProvider) bool {
 	allowed := map[string]struct{}{
-		prov.Name:                            {},
+		prov.Name:                           {},
 		"//iam.googleapis.com/" + prov.Name: {},
 	}
+	addAudienceVariants(allowed, prov.Name)
 	for _, a := range prov.AllowedAudiences {
 		a = strings.TrimSpace(a)
 		if a != "" {
 			allowed[a] = struct{}{}
+			addAudienceVariants(allowed, a)
 		}
 	}
 	auds := claimAudienceList(claims)
@@ -160,8 +162,56 @@ func audienceOK(claims map[string]any, prov store.WorkloadIdentityPoolProvider) 
 		if _, ok := allowed[a]; ok {
 			return true
 		}
+		variants := map[string]struct{}{}
+		addAudienceVariants(variants, a)
+		for v := range variants {
+			if _, ok := allowed[v]; ok {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+// addAudienceVariants accepts project-number and project-id spellings of the
+// same projects/<project> audience reference (and the //iam.googleapis.com form).
+func addAudienceVariants(out map[string]struct{}, audience string) {
+	audience = strings.TrimSpace(audience)
+	if audience == "" {
+		return
+	}
+	withHost := audience
+	hasHost := false
+	const hostPrefix = "//iam.googleapis.com/"
+	if strings.HasPrefix(withHost, hostPrefix) {
+		hasHost = true
+		withHost = strings.TrimPrefix(withHost, hostPrefix)
+	}
+	const projectsPrefix = "projects/"
+	if !strings.HasPrefix(withHost, projectsPrefix) {
+		return
+	}
+	rest := strings.TrimPrefix(withHost, projectsPrefix)
+	slash := strings.IndexByte(rest, '/')
+	var projectID, suffix string
+	if slash < 0 {
+		projectID = rest
+	} else {
+		projectID = rest[:slash]
+		suffix = rest[slash:]
+	}
+	if projectID == "" {
+		return
+	}
+	number := store.LabProjectNumber(projectID)
+	if number == "" || number == projectID {
+		return
+	}
+	variant := projectsPrefix + number + suffix
+	out[variant] = struct{}{}
+	if hasHost {
+		out[hostPrefix+variant] = struct{}{}
+	}
 }
 
 func claimAudienceList(claims map[string]any) []string {

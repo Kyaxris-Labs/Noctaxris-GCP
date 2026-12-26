@@ -41,7 +41,7 @@ func (h *Handler) MountOAuth(mux *http.ServeMux) {
 func (h *Handler) oauthJWTBearerToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-	grantType, assertion, _ := parseOAuthTokenForm(r)
+	grantType, assertion, requestScope := parseOAuthTokenForm(r)
 	if grantType != GrantTypeJWTBearer {
 		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "Invalid grant_type; expected "+GrantTypeJWTBearer)
 		return
@@ -51,10 +51,21 @@ func (h *Handler) oauthJWTBearerToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	saEmail, err := h.verifySAJWTBearer(assertion)
+	saEmail, jwtScopes, err := h.verifySAJWTBearerWithScopes(assertion)
 	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Invalid JWT: "+err.Error())
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Invalid JWT: "+strings.TrimPrefix(err.Error(), "oauth jwt: "))
 		return
+	}
+	requestScopes := authn.NormalizeScopes([]string{requestScope})
+	if len(requestScopes) > 0 {
+		if err := authn.ValidateOAuthScopes(requestScopes); err != nil {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "Invalid scope")
+			return
+		}
+	}
+	effectiveScopes := requestScopes
+	if len(effectiveScopes) == 0 {
+		effectiveScopes = authn.NormalizeScopes(jwtScopes)
 	}
 	sa, ok, err := h.Store.GetServiceAccount(saEmail)
 	if err != nil {
@@ -68,7 +79,7 @@ func (h *Handler) oauthJWTBearerToken(w http.ResponseWriter, r *http.Request) {
 
 	token := newAccessToken()
 	expire := h.now().Add(oauthAccessTokenTTL)
-	if err := h.Store.PutAccessToken(authn.HashToken(token), sa.Email, expire); err != nil {
+	if err := h.Store.PutAccessTokenWithScopes(authn.HashToken(token), sa.Email, expire, effectiveScopes); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
@@ -100,15 +111,15 @@ func parseOAuthTokenForm(r *http.Request) (grantType, assertion, scope string) {
 			return "", "", ""
 		}
 		var req struct {
-			GrantType      string `json:"grant_type"`
-			GrantTypeCamel string `json:"grantType"`
-			Assertion      string `json:"assertion"`
-			Scope          string `json:"scope"`
+			GrantType      string          `json:"grant_type"`
+			GrantTypeCamel string          `json:"grantType"`
+			Assertion      string          `json:"assertion"`
+			Scope          stringListValue `json:"scope"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
 			return "", "", ""
 		}
-		return firstNonEmpty(req.GrantType, req.GrantTypeCamel), strings.TrimSpace(req.Assertion), strings.TrimSpace(req.Scope)
+		return firstNonEmpty(req.GrantType, req.GrantTypeCamel), strings.TrimSpace(req.Assertion), strings.TrimSpace(strings.Join(req.Scope, " "))
 	}
 	_ = r.ParseForm()
 	vals := r.Form
@@ -116,16 +127,21 @@ func parseOAuthTokenForm(r *http.Request) (grantType, assertion, scope string) {
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		vals, _ = url.ParseQuery(string(raw))
 	}
-	return vals.Get("grant_type"), strings.TrimSpace(vals.Get("assertion")), strings.TrimSpace(vals.Get("scope"))
+	return vals.Get("grant_type"), strings.TrimSpace(vals.Get("assertion")), strings.TrimSpace(strings.Join(vals["scope"], " "))
 }
 
 func (h *Handler) verifySAJWTBearer(assertion string) (saEmail string, err error) {
+	saEmail, _, err = h.verifySAJWTBearerWithScopes(assertion)
+	return saEmail, err
+}
+
+func (h *Handler) verifySAJWTBearerWithScopes(assertion string) (saEmail string, scopes []string, err error) {
 	header, claims, signingInput, sig, err := parseCompactJWT(assertion)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !strings.EqualFold(header.Alg, "RS256") {
-		return "", fmt.Errorf("oauth jwt: alg must be RS256")
+		return "", nil, fmt.Errorf("oauth jwt: alg must be RS256")
 	}
 	iss := claimString(claims, "iss")
 	sub := claimString(claims, "sub")
@@ -134,24 +150,25 @@ func (h *Handler) verifySAJWTBearer(assertion string) (saEmail string, err error
 		sub = iss
 	}
 	if iss == "" || iss != sub {
-		return "", fmt.Errorf("oauth jwt: iss and sub must equal an SA email")
+		return "", nil, fmt.Errorf("oauth jwt: iss and sub must equal an SA email")
 	}
 	sa, ok, err := h.Store.GetServiceAccount(iss)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !ok || sa.DeletedAt != "" || sa.Disabled || sa.Email != iss {
-		return "", fmt.Errorf("oauth jwt: unknown service account")
+		return "", nil, fmt.Errorf("oauth jwt: unknown service account")
 	}
 	if !oauthJWTAudienceOK(claims) {
-		return "", fmt.Errorf("oauth jwt: aud not allowed")
+		return "", nil, fmt.Errorf("oauth jwt: aud not allowed")
 	}
 	now := h.now().UTC()
 	if err := validateOAuthJWTTime(claims, now); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if err := validateOAuthJWTScope(claims); err != nil {
-		return "", err
+	scopes, err = oauthJWTClaimScopes(claims)
+	if err != nil {
+		return "", nil, err
 	}
 
 	kid := strings.TrimSpace(header.Kid)
@@ -164,10 +181,10 @@ func (h *Handler) verifySAJWTBearer(assertion string) (saEmail string, err error
 
 	keys, err := h.Store.ListServiceAccountKeys(sa.Email)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if len(keys) == 0 {
-		return "", fmt.Errorf("oauth jwt: no keys")
+		return "", nil, fmt.Errorf("oauth jwt: no keys")
 	}
 
 	ordered := orderSAKeysForJWT(keys, kid)
@@ -178,10 +195,10 @@ func (h *Handler) verifySAJWTBearer(assertion string) (saEmail string, err error
 		}
 		sum := sha256.Sum256([]byte(signingInput))
 		if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig); err == nil {
-			return sa.Email, nil
+			return sa.Email, scopes, nil
 		}
 	}
-	return "", fmt.Errorf("oauth jwt: signature invalid")
+	return "", nil, fmt.Errorf("oauth jwt: signature invalid")
 }
 
 type jwtHeader struct {
@@ -252,33 +269,39 @@ func validateOAuthJWTTime(claims map[string]any, now time.Time) error {
 // that omit it run with the full lab scope, but a present value must be
 // well-formed.
 func validateOAuthJWTScope(claims map[string]any) error {
+	_, err := oauthJWTClaimScopes(claims)
+	return err
+}
+
+func oauthJWTClaimScopes(claims map[string]any) ([]string, error) {
 	var scopes []string
 	switch v := claims["scope"].(type) {
 	case nil:
-		return nil
+		return nil, nil
 	case string:
 		scopes = strings.Fields(v)
 	case []any:
 		for _, item := range v {
 			s, ok := item.(string)
 			if !ok {
-				return fmt.Errorf("oauth jwt: invalid scope")
+				return nil, fmt.Errorf("oauth jwt: invalid scope")
 			}
 			scopes = append(scopes, strings.Fields(s)...)
 		}
+	case []string:
+		for _, s := range v {
+			scopes = append(scopes, strings.Fields(s)...)
+		}
 	default:
-		return fmt.Errorf("oauth jwt: invalid scope")
+		return nil, fmt.Errorf("oauth jwt: invalid scope")
 	}
+	scopes = authn.NormalizeScopes(scopes)
 	for _, scope := range scopes {
-		if scope == "openid" || scope == "email" || scope == "profile" {
-			continue
-		}
-		if !strings.HasPrefix(scope, "https://www.googleapis.com/auth/") ||
-			len(scope) == len("https://www.googleapis.com/auth/") {
-			return fmt.Errorf("oauth jwt: invalid scope %q", scope)
+		if err := authn.ValidateOAuthScopeSyntax(scope); err != nil {
+			return nil, fmt.Errorf("oauth jwt: invalid scope %q", scope)
 		}
 	}
-	return nil
+	return scopes, nil
 }
 
 func oauthJWTAudienceOK(claims map[string]any) bool {

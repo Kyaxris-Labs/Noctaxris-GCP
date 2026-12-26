@@ -84,6 +84,9 @@ type SchedulerJob struct {
 	OIDCAudience     string
 	NextRunTime      string
 	LastAttemptTime  string
+	Description      string
+	RetryConfigJSON  string
+	AttemptDeadline  string
 	CreatedAt        string
 	UpdatedAt        string
 }
@@ -868,10 +871,11 @@ func (s *Store) CreateSchedulerJob(job SchedulerJob) (created bool, err error) {
 	}
 	res, err := s.db.Exec(
 		`INSERT OR IGNORE INTO scheduler_jobs
-		 (name, project_id, location, job_id, schedule, time_zone, state, http_target_json, pubsub_target_json, oidc_audience, next_run_time, last_attempt_time, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 (name, project_id, location, job_id, schedule, time_zone, state, http_target_json, pubsub_target_json, oidc_audience, next_run_time, last_attempt_time, description, retry_config_json, attempt_deadline, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		job.Name, job.ProjectID, job.Location, job.JobID, job.Schedule, job.TimeZone, job.State,
-		job.HTTPTargetJSON, job.PubsubTargetJSON, job.OIDCAudience, job.NextRunTime, job.LastAttemptTime, job.CreatedAt, job.UpdatedAt,
+		job.HTTPTargetJSON, job.PubsubTargetJSON, job.OIDCAudience, job.NextRunTime, job.LastAttemptTime,
+		job.Description, job.RetryConfigJSON, job.AttemptDeadline, job.CreatedAt, job.UpdatedAt,
 	)
 	if err != nil {
 		return false, fmt.Errorf("create scheduler job: %w", err)
@@ -888,11 +892,12 @@ func (s *Store) GetSchedulerJob(name string) (SchedulerJob, bool, error) {
 	var job SchedulerJob
 	err := s.db.QueryRow(
 		`SELECT name, project_id, location, job_id, schedule, time_zone, state, http_target_json, pubsub_target_json,
-		        oidc_audience, next_run_time, last_attempt_time, created_at, updated_at
+		        oidc_audience, next_run_time, last_attempt_time, description, retry_config_json, attempt_deadline, created_at, updated_at
 		 FROM scheduler_jobs WHERE name = ?`, name,
 	).Scan(
 		&job.Name, &job.ProjectID, &job.Location, &job.JobID, &job.Schedule, &job.TimeZone, &job.State,
-		&job.HTTPTargetJSON, &job.PubsubTargetJSON, &job.OIDCAudience, &job.NextRunTime, &job.LastAttemptTime, &job.CreatedAt, &job.UpdatedAt,
+		&job.HTTPTargetJSON, &job.PubsubTargetJSON, &job.OIDCAudience, &job.NextRunTime, &job.LastAttemptTime,
+		&job.Description, &job.RetryConfigJSON, &job.AttemptDeadline, &job.CreatedAt, &job.UpdatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return SchedulerJob{}, false, nil
@@ -907,7 +912,7 @@ func (s *Store) GetSchedulerJob(name string) (SchedulerJob, bool, error) {
 func (s *Store) ListSchedulerJobs(projectID, location string) ([]SchedulerJob, error) {
 	rows, err := s.db.Query(
 		`SELECT name, project_id, location, job_id, schedule, time_zone, state, http_target_json, pubsub_target_json,
-		        oidc_audience, next_run_time, last_attempt_time, created_at, updated_at
+		        oidc_audience, next_run_time, last_attempt_time, description, retry_config_json, attempt_deadline, created_at, updated_at
 		 FROM scheduler_jobs WHERE project_id = ? AND location = ? ORDER BY name`,
 		projectID, location,
 	)
@@ -920,7 +925,8 @@ func (s *Store) ListSchedulerJobs(projectID, location string) ([]SchedulerJob, e
 		var job SchedulerJob
 		if err := rows.Scan(
 			&job.Name, &job.ProjectID, &job.Location, &job.JobID, &job.Schedule, &job.TimeZone, &job.State,
-			&job.HTTPTargetJSON, &job.PubsubTargetJSON, &job.OIDCAudience, &job.NextRunTime, &job.LastAttemptTime, &job.CreatedAt, &job.UpdatedAt,
+			&job.HTTPTargetJSON, &job.PubsubTargetJSON, &job.OIDCAudience, &job.NextRunTime, &job.LastAttemptTime,
+			&job.Description, &job.RetryConfigJSON, &job.AttemptDeadline, &job.CreatedAt, &job.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -937,9 +943,9 @@ func (s *Store) UpdateSchedulerJob(job SchedulerJob) (bool, error) {
 	}
 	res, err := s.db.Exec(
 		`UPDATE scheduler_jobs SET schedule = ?, time_zone = ?, state = ?, http_target_json = ?, pubsub_target_json = ?,
-		 oidc_audience = ?, next_run_time = ?, last_attempt_time = ?, updated_at = ? WHERE name = ?`,
+		 oidc_audience = ?, next_run_time = ?, last_attempt_time = ?, description = ?, retry_config_json = ?, attempt_deadline = ?, updated_at = ? WHERE name = ?`,
 		job.Schedule, job.TimeZone, job.State, job.HTTPTargetJSON, job.PubsubTargetJSON,
-		job.OIDCAudience, job.NextRunTime, job.LastAttemptTime, job.UpdatedAt, job.Name,
+		job.OIDCAudience, job.NextRunTime, job.LastAttemptTime, job.Description, job.RetryConfigJSON, job.AttemptDeadline, job.UpdatedAt, job.Name,
 	)
 	if err != nil {
 		return false, fmt.Errorf("update scheduler job: %w", err)

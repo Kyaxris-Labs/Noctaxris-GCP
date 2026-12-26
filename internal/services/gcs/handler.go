@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
@@ -31,6 +32,10 @@ type Handler struct {
 	Authz          *authz.Evaluator
 	Principal      PrincipalFunc
 	DefaultProject string
+
+	aclMu      sync.Mutex
+	bucketACLs map[string]map[string]map[string]any
+	objectACLs map[string]map[string]map[string]any
 }
 
 // Register mounts Storage JSON API routes on mux.
@@ -48,9 +53,17 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /storage/v1/b/{bucket}/notificationConfigs/{notification}", h.getNotification)
 	mux.HandleFunc("DELETE /storage/v1/b/{bucket}/notificationConfigs/{notification}", h.deleteNotification)
 	mux.HandleFunc("GET /storage/v1/b/{bucket}/o", h.listObjects)
+	mux.HandleFunc("GET /storage/v1/projects/{project}/serviceAccount", h.getProjectServiceAccount)
+	mux.HandleFunc("GET /storage/v1/b/{bucket}/acl", h.bucketACL)
+	mux.HandleFunc("GET /storage/v1/b/{bucket}/acl/{entity}", h.bucketACL)
+	mux.HandleFunc("POST /storage/v1/b/{bucket}/acl", h.bucketACL)
+	mux.HandleFunc("PUT /storage/v1/b/{bucket}/acl/{entity}", h.bucketACL)
+	mux.HandleFunc("PATCH /storage/v1/b/{bucket}/acl/{entity}", h.bucketACL)
+	mux.HandleFunc("DELETE /storage/v1/b/{bucket}/acl/{entity}", h.bucketACL)
 	mux.HandleFunc("GET /storage/v1/b/{bucket}/o/{object...}", h.getOrDownloadObject)
 	mux.HandleFunc("GET /download/storage/v1/b/{bucket}/o/{object...}", h.getOrDownloadObject)
 	mux.HandleFunc("PATCH /storage/v1/b/{bucket}/o/{object...}", h.patchObject)
+	mux.HandleFunc("PUT /storage/v1/b/{bucket}/o/{object...}", h.putObjectACLOrMethod)
 	mux.HandleFunc("DELETE /storage/v1/b/{bucket}/o/{object...}", h.deleteObject)
 	mux.HandleFunc("POST /storage/v1/b/{bucket}/o/{object...}", h.postObjectAction)
 	mux.HandleFunc("POST /upload/storage/v1/b/{bucket}/o", h.uploadObject)
@@ -853,6 +866,9 @@ func applyGCSListFilters(items []store.ObjectMeta, q url.Values) []store.ObjectM
 }
 
 func (h *Handler) getOrDownloadObject(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/storage/v1/") && h.handleObjectACLIfPresent(w, r) {
+		return
+	}
 	bucket := r.PathValue("bucket")
 	object := r.PathValue("object")
 	b, ok, err := h.Store.GetBucket(bucket)
@@ -942,6 +958,9 @@ func etagConditionMatches(header, etag string) bool {
 }
 
 func (h *Handler) patchObject(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/storage/v1/") && h.handleObjectACLIfPresent(w, r) {
+		return
+	}
 	bucket := r.PathValue("bucket")
 	object := r.PathValue("object")
 	b, ok, err := h.Store.GetBucket(bucket)
@@ -1000,6 +1019,9 @@ func (h *Handler) patchObject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deleteObject(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/storage/v1/") && h.handleObjectACLIfPresent(w, r) {
+		return
+	}
 	bucket := r.PathValue("bucket")
 	object := r.PathValue("object")
 	b, ok, err := h.Store.GetBucket(bucket)
@@ -1057,6 +1079,9 @@ func (h *Handler) deleteObject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) postObjectAction(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/storage/v1/") && h.handleObjectACLIfPresent(w, r) {
+		return
+	}
 	objectPath := r.PathValue("object")
 	if strings.HasSuffix(objectPath, "/compose") {
 		h.composeObject(w, r, strings.TrimSuffix(objectPath, "/compose"))
@@ -1655,12 +1680,14 @@ func bucketJSON(r *http.Request, b *store.Bucket) map[string]any {
 		"locationType":     locationType,
 		"storageClass":     b.StorageClass,
 		"etag":             base64.StdEncoding.EncodeToString([]byte(strconv.FormatInt(b.Metageneration, 10))),
-		"labels":           labels,
 		"metageneration":   strconv.FormatInt(b.Metageneration, 10),
 		"timeCreated":      store.FormatGCSDateTime(b.CreatedAt),
 		"updated":          store.FormatGCSDateTime(updated),
 		"selfLink":         fmt.Sprintf("%s://%s/storage/v1/b/%s", scheme, host, b.Name),
 		"iamConfiguration": map[string]any{"uniformBucketLevelAccess": map[string]any{"enabled": false}, "publicAccessPrevention": "inherited"},
+	}
+	if len(labels) > 0 {
+		out["labels"] = labels
 	}
 	if b.VersioningEnabled {
 		out["versioning"] = map[string]any{"enabled": true}
@@ -1712,23 +1739,26 @@ func objectJSON(r *http.Request, o *store.ObjectMeta) map[string]any {
 	escaped := url.PathEscape(o.Name)
 	scheme, host := objectAPIBase(r)
 	out := map[string]any{
-		"kind":           "storage#object",
-		"id":             o.Bucket + "/" + o.Name + "/" + strconv.FormatInt(o.Generation, 10),
-		"selfLink":       fmt.Sprintf("%s://%s/storage/v1/b/%s/o/%s", scheme, host, o.Bucket, escaped),
-		"mediaLink":      fmt.Sprintf("%s://%s/download/storage/v1/b/%s/o/%s?generation=%d&alt=media", scheme, host, o.Bucket, escaped, o.Generation),
-		"etag":           base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%d/%d/%s", o.Generation, o.Metageneration, o.MD5Hash))),
-		"name":           o.Name,
-		"bucket":         o.Bucket,
-		"generation":     strconv.FormatInt(o.Generation, 10),
-		"metageneration": strconv.FormatInt(o.Metageneration, 10),
-		"size":           strconv.FormatInt(o.Size, 10),
-		"contentType":    o.ContentType,
-		"md5Hash":        o.MD5Hash,
-		"crc32c":         o.CRC32C,
-		"metadata":       meta,
-		"timeCreated":    store.FormatGCSDateTime(o.CreatedAt),
-		"updated":        store.FormatGCSDateTime(o.UpdatedAt),
-		"storageClass":   "STANDARD",
+		"kind":                    "storage#object",
+		"id":                      o.Bucket + "/" + o.Name + "/" + strconv.FormatInt(o.Generation, 10),
+		"selfLink":                fmt.Sprintf("%s://%s/storage/v1/b/%s/o/%s", scheme, host, o.Bucket, escaped),
+		"mediaLink":               fmt.Sprintf("%s://%s/download/storage/v1/b/%s/o/%s?generation=%d&alt=media", scheme, host, o.Bucket, escaped, o.Generation),
+		"etag":                    base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%d/%d/%s", o.Generation, o.Metageneration, o.MD5Hash))),
+		"name":                    o.Name,
+		"bucket":                  o.Bucket,
+		"generation":              strconv.FormatInt(o.Generation, 10),
+		"metageneration":          strconv.FormatInt(o.Metageneration, 10),
+		"size":                    strconv.FormatInt(o.Size, 10),
+		"contentType":             o.ContentType,
+		"md5Hash":                 o.MD5Hash,
+		"crc32c":                  o.CRC32C,
+		"timeCreated":             store.FormatGCSDateTime(o.CreatedAt),
+		"updated":                 store.FormatGCSDateTime(o.UpdatedAt),
+		"timeStorageClassUpdated": store.FormatGCSDateTime(o.UpdatedAt),
+		"storageClass":            "STANDARD",
+	}
+	if len(meta) > 0 {
+		out["metadata"] = meta
 	}
 	if o.CacheControl != "" {
 		out["cacheControl"] = o.CacheControl

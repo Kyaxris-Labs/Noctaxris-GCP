@@ -15,6 +15,7 @@ import (
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/config"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/labtoken"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 	"github.com/google/uuid"
 )
@@ -89,7 +90,8 @@ func (s *Service) wrapRegistry(principalFrom principalFunc, h handlerFunc) http.
 func (s *Service) wrapRegistryToken(principalFrom principalFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(registryVersionHeader, registryAPIVersion)
-		if _, ok := principalFrom(r); !ok {
+		p, ok := principalFrom(r)
+		if !ok {
 			WriteRegistryUnauthorized(w, r)
 			return
 		}
@@ -98,10 +100,19 @@ func (s *Service) wrapRegistryToken(principalFrom principalFunc) http.HandlerFun
 			WriteRegistryUnauthorized(w, r)
 			return
 		}
+		token := raw
+		if !p.IsRoot {
+			minted, _, err := labtoken.Mint(s.Store, p.Email, time.Hour)
+			if err != nil {
+				writeRegistryError(w, http.StatusInternalServerError, "UNKNOWN", "unable to issue registry token")
+				return
+			}
+			token = minted
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"token":        raw,
-			"access_token": raw,
-			"expires_in":   300,
+			"token":        token,
+			"access_token": token,
+			"expires_in":   3600,
 			"issued_at":    time.Now().UTC().Format(time.RFC3339),
 		})
 	}
@@ -563,10 +574,12 @@ func WriteRegistryUnauthorized(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	realm := scheme + "://" + host + "/v2/token"
-	scope := "registry:catalog:*"
+	scope := ""
 	if r != nil {
 		path := strings.Trim(r.URL.Path, "/")
-		if strings.HasPrefix(path, "v2/") {
+		if path == "v2/_catalog" {
+			scope = "registry:catalog:*"
+		} else if strings.HasPrefix(path, "v2/") {
 			rest := strings.TrimPrefix(path, "v2/")
 			for _, marker := range []string{"/tags/list", "/manifests/", "/blobs/"} {
 				if i := strings.Index(rest, marker); i > 0 {
@@ -577,16 +590,21 @@ func WriteRegistryUnauthorized(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set(registryVersionHeader, registryAPIVersion)
-	w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s",service="%s",scope="%s"`, realm, host, scope))
+	challenge := fmt.Sprintf(`Bearer realm="%s",service="%s"`, realm, host)
+	if scope != "" {
+		challenge += fmt.Sprintf(`,scope="%s"`, scope)
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusUnauthorized)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"errors": []map[string]any{{
-			"code":    "UNAUTHORIZED",
-			"message": "authentication required",
-			"detail":  []map[string]string{{"Type": "repository", "Name": scope, "Action": "pull"}},
-		}},
-	})
+	errObj := map[string]any{
+		"code":    "UNAUTHORIZED",
+		"message": "authentication required",
+	}
+	if scope != "" {
+		errObj["detail"] = []map[string]string{{"Type": "repository", "Name": scope, "Action": "pull"}}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"errors": []map[string]any{errObj}})
 }
 
 func writeRegistryAuthz(w http.ResponseWriter, err error) {

@@ -36,10 +36,12 @@ REST on the shared listener (`http://127.0.0.1:4588`):
 | `PATCH` | `/v1/accessPolicies/{policy}?updateMask=` |
 | `DELETE` | `/v1/accessPolicies/{policy}` |
 | `POST` | `/v1/accessPolicies/{policy}/servicePerimeters?servicePerimeterId=` |
-| `GET` | `/v1/accessPolicies/{policy}/servicePerimeters` |
+| `GET` | `/v1/accessPolicies/{policy}/servicePerimeters` (paginated) |
 | `GET` | `/v1/accessPolicies/{policy}/servicePerimeters/{perimeter}` |
 | `PATCH` | `/v1/accessPolicies/{policy}/servicePerimeters/{perimeter}?updateMask=` |
 | `DELETE` | `/v1/accessPolicies/{policy}/servicePerimeters/{perimeter}` |
+| `GET`/`POST` | `/v1/accessPolicies/{policy}/accessLevels` |
+| `GET`/`PATCH`/`DELETE` | `/v1/accessPolicies/{policy}/accessLevels/{level}` |
 
 Mutating calls return a completed Operation (`done: true` + `response`).
 
@@ -52,7 +54,8 @@ Perimeter body fields used by the lab:
 | `useExplicitDryRunSpec` | When true and `status` empty, `spec` is the dry-run config |
 
 Lab `resources` accept `projects/{projectId}` and CRM v1 `projects/{number}`
-(the `projectNumber` from `GET /v1/projects`).
+(the `projectNumber` from `GET /v1/projects`). Access levels are stored in
+memory for the life of the process (CRUD and listing; not evaluated by enforce).
 
 ## Optional enforce
 
@@ -106,7 +109,9 @@ auto-seeded; enable when gating creates).
 
 ## Emulator limits
 
-- No access levels, ingress/egress policies evaluation, or bridge perimeters
+- Access levels are CRUD theatre in memory (create/get/list/patch/delete), not
+  enforced as ingress/egress conditions; bridge perimeters and commit RPCs are
+  not modeled
 - No network / VPC context; enforce is project-membership lite (not identity
   access levels). Same-project callers still need to be members.
 - Create/patch/delete return immediate done Operations (no long-running worker)
@@ -114,7 +119,7 @@ auto-seeded; enable when gating creates).
 
 ## Deferred depth
 
-- Access levels CRUD and member/device conditions
+- Access level member/device condition evaluation (CRUD storage is available)
 - Ingress / egress policy evaluation
 - Bridge perimeters and perimeter dry-run commit
 - Seed `accesscontextmanager.googleapis.com` in EnsureRoot

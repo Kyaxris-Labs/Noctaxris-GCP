@@ -6,10 +6,12 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authz"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/labtoken"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -555,8 +557,13 @@ func (s *Service) secureTokenExchange(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	idToken := mintIDToken(u)
+	accessToken, _, err := labtoken.Mint(s.Store, "user:"+u.LocalID, time.Hour)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, "unable to mint access token")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token":  idToken,
+		"access_token":  accessToken,
 		"id_token":      idToken,
 		"refresh_token": refreshToken,
 		"expires_in":    "3600",

@@ -254,6 +254,9 @@ func (s *Store) DeleteBucket(name string) (found bool, err error) {
 	if _, err := s.db.Exec(`DELETE FROM gcs_notification_configs WHERE bucket = ?`, name); err != nil {
 		return false, err
 	}
+	if err := s.deleteGCSACLsForBucket(name); err != nil {
+		return false, err
+	}
 	res, err := s.db.Exec(`DELETE FROM buckets WHERE name = ?`, name)
 	if err != nil {
 		return false, err
@@ -715,6 +718,7 @@ func (s *Store) DeleteObject(bucket, name string, generation int64) (bool, error
 	if abs, err := JoinUnderRoot(s.dataRoot, "gcs", o.BlobPath); err == nil {
 		_ = os.Remove(abs)
 	}
+	_ = s.cleanupGCSObjectACLsIfGone(o.Bucket, o.Name)
 	go s.DeliverGCSNotifications(GCSEventObjectDelete, o)
 	return true, nil
 }

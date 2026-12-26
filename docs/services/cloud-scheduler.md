@@ -20,7 +20,7 @@ REST on the shared listener (`http://127.0.0.1:4588`).
 | `POST` | `.../jobs/{job}:run` |
 | `POST` | `.../jobs/{job}:pause` / `:resume` |
 
-Job body fields used: `schedule`, `timeZone`, `httpTarget` (`uri`, `httpMethod`, `headers`, `body`, optional `oidcToken` / `oauthToken`), `pubsubTarget` (`topicName`, `data`). Body/data may be base64 (Google JSON bytes) or plain text.
+Job body fields used: `schedule`, `timeZone`, `description`, `attemptDeadline`, `retryConfig`, `state`, `httpTarget` (`uri`, `httpMethod`, `headers`, `body`, optional `oidcToken` / `oauthToken`), `pubsubTarget` (`topicName`, `data`). `description`, `retryConfig`, and `attemptDeadline` are persisted, returned on get/list, patchable through `updateMask`, and validated when present. Body/data may be base64 (Google JSON bytes) or plain text; `state` accepts `ENABLED`, `PAUSED`, or `STATE_UNSPECIFIED`. A body `name` must match the exact `projects/{project}/locations/{location}/jobs/{jobId}` path on create and patch (no silent rewrite of a mismatched location/name).
 
 `httpTarget.oidcToken` and `oauthToken` are mutually exclusive. Create and update that set both return HTTP 400 and do not mint a token. A job that sets one of them persists that token object (`serviceAccountEmail`, and `audience` or `scope` when present) and returns it on get. `scheduleTime` is the computed next run (best-effort), and `lastAttemptTime` is omitted until a job has fired.
 

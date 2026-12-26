@@ -1,7 +1,9 @@
 # Firestore
 
 Lab-complete Firestore v1 gRPC on the shared Noctaxris-GCP port (`127.0.0.1:4588`),
-plus REST create/get/patch for `.../documents/users/{uid}` owner access (same ACL as gRPC).
+plus REST document CRUD/list, query, commit, batchGet, and listCollectionIds on
+`(default)` and named databases. Identity Toolkit owner access for `users/{uid}`
+keeps the same ACL as gRPC on `(default)`.
 
 ## Status
 
@@ -12,14 +14,27 @@ plus REST create/get/patch for `.../documents/users/{uid}` owner access (same AC
 | Surface | Notes |
 |---------|-------|
 | gRPC `google.firestore.v1.Firestore` | Primary |
-| REST GET/PATCH/POST on `:4588` | Owner read/write for `projects/{p}/databases/(default)/documents/users/{uid}`; other principals need project IAM. GET returns 404 when the document is missing |
-| Database | `(default)` only |
+| REST GET/PATCH/POST on `:4588` | Document CRUD/list on `(default)` and named databases; Identity Toolkit owner read/write for `projects/{p}/databases/(default)/documents/users/{uid}`; other principals need project IAM permissions. GET returns 404 when the document is missing |
+| REST databases and queries | `GET/POST /v1/projects/{p}/databases` (create takes `?databaseId=` and a JSON body with optional `locationId`/`type`), `GET .../databases/{database}` return Firestore Native database resources; REST document GET on a collection path lists documents (`documents`, `nextPageToken`); `POST .../documents:commit`, `:batchGet`, `:runQuery`, and `:listCollectionIds` cover basic REST clients per database |
+| Database | `(default)` plus named databases: 1–63 chars of `[A-Za-z0-9_-]`; named database metadata is persisted in SQLite and auto-registered on first successful write or transaction start; invalid ids return `INVALID_ARGUMENT` |
+
+REST document GET on `.../documents/{collection}` lists immediate documents in
+that collection; odd-length collection paths list nested collection documents.
+REST `documents:commit` applies update/delete writes (with IAM checks per
+document path), `documents:batchGet` returns found/missing entries, and
+`documents:runQuery` accepts a basic `structuredQuery.from[0].collectionId` plus
+optional `limit` and returns matching project documents. Unknown or extra
+database names return 400 or 404. Named databases are accepted across
+create/get/patch/list/commit/batchGet/runQuery/listCollectionIds; document paths
+in a request must bind to the project and database named by the request.
 
 Document names:
 
 ```text
-projects/{project}/databases/(default)/documents/{collection}/{docId}
+projects/{project}/databases/{database}/documents/{collection}/{docId}
 ```
+
+`{database}` is `(default)` or a valid named database id.
 
 ## Implemented RPCs
 
@@ -67,9 +82,12 @@ paths and other users' docs are denied. gRPC `GetDocument`, REST GET and PATCH
 on `/v1/projects/{project}/databases/(default)/documents/users/{uid}`, and POST
 create on `/documents/users?documentId=` use that same owner check, without
 project IAM. REST GET returns the same JSON shape as PATCH (`name`, `fields`,
-`createTime`, `updateTime`). Other principals still need
-`datastore.entities.get` (read) or the matching write permission. This is not a
-security-rules interpreter.
+`createTime`, `updateTime`). This owner bypass applies only to `(default)`.
+Other principals still need `datastore.entities.get` (read) or the matching
+write permission. This is not a security-rules interpreter.
+
+Named database metadata operations check `datastore.databases.list`,
+`datastore.databases.get`, and `datastore.databases.create` on the project.
 
 ## Client configuration
 
@@ -89,7 +107,6 @@ Bearer token required (root or registered access token). Cleartext h2c on the sh
 
 ## Deferred depth
 
-- Named database ids beyond `(default)` (only `(default)` is wired; other database paths are not supported)
 - `Listen` bidirectional streaming (real-time snapshots and writes); use polling `GetDocument` / `RunQuery` in the lab
 - Real conflict detection / optimistic concurrency beyond atomic Commit and exists preconditions
 - Composite indexes, nested field-path masks, multi-field inequalities

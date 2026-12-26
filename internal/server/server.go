@@ -184,6 +184,33 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 		rewriteLabHostPath(r)
 		ctx := context.WithValue(r.Context(), ctxRequestID, reqID)
 
+		// Browser CORS preflight requests carry no Authorization header. Answer
+		// them before the Bearer gate so Google API clients can preflight.
+		if r.Method == http.MethodOptions &&
+			(r.Header.Get("Origin") != "" || r.Header.Get("Access-Control-Request-Method") != "") {
+			origin := strings.TrimSpace(r.Header.Get("Origin"))
+			if origin != "" {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Add("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			} else {
+				w.Header().Set("Access-Control-Allow-Origin", "*")
+			}
+			methods := strings.TrimSpace(r.Header.Get("Access-Control-Request-Method"))
+			if methods == "" {
+				methods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+			}
+			headers := strings.TrimSpace(r.Header.Get("Access-Control-Request-Headers"))
+			if headers == "" {
+				headers = "Authorization, Content-Type, X-Goog-Api-Client, X-Goog-Request-Params"
+			}
+			w.Header().Set("Access-Control-Allow-Methods", methods)
+			w.Header().Set("Access-Control-Allow-Headers", headers)
+			w.Header().Set("Access-Control-Max-Age", "3600")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
 		// GOOG4 HMAC authenticates only the GCS XML plane. Reject it elsewhere before
 		// public-path short-circuit so HMAC cannot mint OAuth or reach other APIs.
 		if isGOOG4HMACAuth(r.Header.Get("Authorization")) && !strings.HasPrefix(r.URL.Path, "/storage/xml/") {
@@ -253,6 +280,9 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		ctx = context.WithValue(ctx, ctxPrincipal, p)
+		if !s.enforceRequestScopes(w, r, p) {
+			return
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

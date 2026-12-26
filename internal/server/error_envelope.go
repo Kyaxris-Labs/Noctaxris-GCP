@@ -62,11 +62,7 @@ func (w *errorEnvelopeWriter) Write(p []byte) (int, error) {
 			message = "Method not allowed."
 		}
 		_ = json.NewEncoder(w.ResponseWriter).Encode(gcperrors.ErrorBody{
-			Error: gcperrors.ErrorDetail{
-				Code:    w.status,
-				Message: message,
-				Status:  statusName,
-			},
+			Error: gcperrors.NewErrorDetail(w.status, statusName, message),
 		})
 	}
 	return len(p), nil

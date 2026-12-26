@@ -39,7 +39,11 @@ REST `:setIamPolicy` requires a top-level `policy` object; a body without
 versions expose an `etag`; policy writes enforce etag concurrency and rotate
 the stored etag. Secret lists accept `pageSize` / `pageToken` and label/name
 filters; version lists reject a missing parent secret with 404 and support
-pagination.
+pagination. Both list responses include `totalSize`. Version JSON includes
+`replicationStatus` alongside `state`, `etag`, `createTime`, and `destroyTime`
+when applicable. Invalid or unknown list/version filters return HTTP 400
+`INVALID_ARGUMENT` instead of silently returning an empty page. Version filters
+accept `state:ENABLED|DISABLED|DESTROYED` with optional quotes.
 
 Create/patch accept official-shaped `rotation` (`nextRotationTime`,
 `rotationPeriod` Duration like `86400s`) and optional `topics[{name}]`. The lab

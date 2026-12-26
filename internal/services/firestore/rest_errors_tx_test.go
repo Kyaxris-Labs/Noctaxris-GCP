@@ -52,7 +52,7 @@ func TestFirestoreRESTErrorShapesAndUnauth(t *testing.T) {
 	svc2.MountREST(mux2, func(*http.Request) (authn.Principal, bool) { return who, true })
 
 	req = httptest.NewRequest(http.MethodPost,
-		"/v1/projects/"+project+"/databases/other/documents/users",
+		"/v1/projects/"+project+"/databases/bad.database/documents/users",
 		strings.NewReader(`{"fields":{}}`))
 	rec = httptest.NewRecorder()
 	mux2.ServeHTTP(rec, req)

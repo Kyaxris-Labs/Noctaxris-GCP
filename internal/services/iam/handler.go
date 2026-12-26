@@ -53,6 +53,7 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/projects/{project}/serviceAccounts/{account}/keys/{key}", h.getKey)
 	mux.HandleFunc("DELETE /v1/projects/{project}/serviceAccounts/{account}/keys/{key}", h.deleteKey)
 	h.MountRoles(mux)
+	h.mountPredefinedRoles(mux)
 	h.MountWIF(mux)
 	h.MountSTS(mux)
 	h.MountOAuth(mux)
@@ -391,9 +392,9 @@ func (h *Handler) generateAccessToken(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 	var req struct {
-		Delegates []string `json:"delegates"`
-		Scope     []string `json:"scope"`
-		Lifetime  string   `json:"lifetime"`
+		Delegates []string        `json:"delegates"`
+		Scope     stringListValue `json:"scope"`
+		Lifetime  string          `json:"lifetime"`
 	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -401,8 +402,13 @@ func (h *Handler) generateAccessToken(w http.ResponseWriter, r *http.Request, pr
 			return
 		}
 	}
-	if len(req.Scope) == 0 {
+	scopes := authn.NormalizeScopes(req.Scope)
+	if len(scopes) == 0 {
 		gcperrors.InvalidArgument(w, "scope is required")
+		return
+	}
+	if err := authn.ValidateOAuthScopes(scopes); err != nil {
+		gcperrors.InvalidArgument(w, "invalid scope")
 		return
 	}
 	_ = req.Delegates // accepted, not enforced (lab theatre)
@@ -417,7 +423,7 @@ func (h *Handler) generateAccessToken(w http.ResponseWriter, r *http.Request, pr
 	}
 	token := newAccessToken()
 	expire := h.now().Add(lifetime)
-	if err := h.Store.PutAccessToken(authn.HashToken(token), sa.Email, expire); err != nil {
+	if err := h.Store.PutAccessTokenWithScopes(authn.HashToken(token), sa.Email, expire, scopes); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
@@ -920,6 +926,7 @@ func (h *Handler) createKey(w http.ResponseWriter, r *http.Request) {
 		"auth_uri":                    "https://accounts.google.com/o/oauth2/auth",
 		"token_uri":                   "https://oauth2.googleapis.com/token",
 		"auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+		"client_x509_cert_url":        "https://www.googleapis.com/robot/v1/metadata/x509/" + url.PathEscape(sa.Email),
 		"universe_domain":             "googleapis.com",
 	}
 	credJSON, err := json.Marshal(cred)
@@ -1073,7 +1080,13 @@ func saJSON(sa store.ServiceAccount) map[string]any {
 		"email":       sa.Email,
 		"displayName": sa.DisplayName,
 		"disabled":    sa.Disabled,
+		"etag":        saEtag(sa),
 	}
+}
+
+func saEtag(sa store.ServiceAccount) string {
+	sum := sha256.Sum256([]byte(sa.ProjectID + "\x00" + sa.Email + "\x00" + sa.UniqueID + "\x00" + sa.DisplayName))
+	return base64.RawURLEncoding.EncodeToString(sum[:8])
 }
 
 func keyMetaJSON(k store.ServiceAccountKey) map[string]any {

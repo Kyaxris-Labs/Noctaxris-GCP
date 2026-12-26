@@ -19,8 +19,16 @@ type restPrincipalFunc func(*http.Request) (authn.Principal, bool)
 
 // MountREST registers Firestore REST document create/get/patch on the shared HTTP mux.
 // Owner ACL matches gRPC: Identity Toolkit uid may read or write only
-// .../documents/users/{uid}. Database id is (default) only.
+// .../databases/(default)/documents/users/{uid}. Named database ids are accepted
+// on the data plane and persisted for database list/get.
 func (s *Service) MountREST(mux *http.ServeMux, principalFrom restPrincipalFunc) {
+	mux.HandleFunc("GET /v1/projects/{project}/databases", s.wrapREST(principalFrom, s.restListDatabases))
+	mux.HandleFunc("POST /v1/projects/{project}/databases", s.wrapREST(principalFrom, s.restCreateDatabase))
+	mux.HandleFunc("GET /v1/projects/{project}/databases/{database}", s.wrapREST(principalFrom, s.restGetDatabase))
+	mux.HandleFunc("POST /v1/projects/{project}/databases/{database}/documents:commit", s.wrapREST(principalFrom, s.restCommit))
+	mux.HandleFunc("POST /v1/projects/{project}/databases/{database}/documents:batchGet", s.wrapREST(principalFrom, s.restBatchGet))
+	mux.HandleFunc("POST /v1/projects/{project}/databases/{database}/documents:runQuery", s.wrapREST(principalFrom, s.restRunQuery))
+	mux.HandleFunc("POST /v1/projects/{project}/databases/{database}/documents:listCollectionIds", s.wrapREST(principalFrom, s.restListCollectionIds))
 	mux.HandleFunc("GET /v1/projects/{project}/databases/{database}/documents/{document...}", s.wrapREST(principalFrom, s.restGetDocument))
 	mux.HandleFunc("POST /v1/projects/{project}/databases/{database}/documents/{collection}", s.wrapREST(principalFrom, s.restCreateDocument))
 	mux.HandleFunc("PATCH /v1/projects/{project}/databases/{database}/documents/{document...}", s.wrapREST(principalFrom, s.restPatchDocument))
@@ -41,7 +49,7 @@ func (s *Service) restCreateDocument(w http.ResponseWriter, r *http.Request, p a
 	project := r.PathValue("project")
 	database := r.PathValue("database")
 	collection := r.PathValue("collection")
-	if err := requireDefaultDatabase(database); err != nil {
+	if err := validateDatabaseID(database); err != nil {
 		gcperrors.InvalidArgument(w, err.Error())
 		return
 	}
@@ -53,7 +61,7 @@ func (s *Service) restCreateDocument(w http.ResponseWriter, r *http.Request, p a
 	if docID == "" {
 		docID = newDocID()
 	}
-	path := fmt.Sprintf("projects/%s/databases/(default)/documents/%s/%s", project, collection, docID)
+	path := fmt.Sprintf("projects/%s/databases/%s/documents/%s/%s", project, database, collection, docID)
 	if err := s.authorizeWritePrincipal(p, "datastore.entities.create", project, path); err != nil {
 		writeFirestoreRESTErr(w, err)
 		return
@@ -79,6 +87,10 @@ func (s *Service) restCreateDocument(w http.ResponseWriter, r *http.Request, p a
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
+	if err := s.ensureFirestoreDatabase(project, database); err != nil {
+		writeFirestoreRESTErr(w, err)
+		return
+	}
 	writeJSONREST(w, http.StatusOK, restDocument(d))
 }
 
@@ -86,15 +98,24 @@ func (s *Service) restGetDocument(w http.ResponseWriter, r *http.Request, p auth
 	project := r.PathValue("project")
 	database := r.PathValue("database")
 	docPath := strings.Trim(r.PathValue("document"), "/")
-	if err := requireDefaultDatabase(database); err != nil {
+	if err := validateDatabaseID(database); err != nil {
 		gcperrors.InvalidArgument(w, err.Error())
 		return
 	}
-	if docPath == "" || !strings.Contains(docPath, "/") {
+	if docPath == "" {
 		gcperrors.InvalidArgument(w, "document path is required")
 		return
 	}
-	path := fmt.Sprintf("projects/%s/databases/(default)/documents/%s", project, docPath)
+	segments := strings.Split(docPath, "/")
+	if len(segments)%2 == 1 {
+		s.restListDocuments(w, r, p, project, database, docPath)
+		return
+	}
+	if !strings.Contains(docPath, "/") {
+		gcperrors.InvalidArgument(w, "document path is required")
+		return
+	}
+	path := fmt.Sprintf("projects/%s/databases/%s/documents/%s", project, database, docPath)
 	if err := s.authorizeReadPrincipal(p, project, path); err != nil {
 		writeFirestoreRESTErr(w, err)
 		return
@@ -115,7 +136,7 @@ func (s *Service) restPatchDocument(w http.ResponseWriter, r *http.Request, p au
 	project := r.PathValue("project")
 	database := r.PathValue("database")
 	docPath := strings.Trim(r.PathValue("document"), "/")
-	if err := requireDefaultDatabase(database); err != nil {
+	if err := validateDatabaseID(database); err != nil {
 		gcperrors.InvalidArgument(w, err.Error())
 		return
 	}
@@ -123,7 +144,7 @@ func (s *Service) restPatchDocument(w http.ResponseWriter, r *http.Request, p au
 		gcperrors.InvalidArgument(w, "document path is required")
 		return
 	}
-	path := fmt.Sprintf("projects/%s/databases/(default)/documents/%s", project, docPath)
+	path := fmt.Sprintf("projects/%s/databases/%s/documents/%s", project, database, docPath)
 	if err := s.authorizeWritePrincipal(p, "datastore.entities.update", project, path); err != nil {
 		writeFirestoreRESTErr(w, err)
 		return
@@ -139,8 +160,11 @@ func (s *Service) restPatchDocument(w http.ResponseWriter, r *http.Request, p au
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	parts := strings.Split(docPath, "/")
-	coll, docID := parts[0], parts[len(parts)-1]
+	_, coll, docID, err := parseDocPath(path)
+	if err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
 	d := store.FirestoreDoc{
 		Path: path, ProjectID: project, CollectionID: coll, DocumentID: docID,
 		FieldsJSON: fieldsJSON, CreateTime: now, UpdateTime: now,
@@ -152,14 +176,11 @@ func (s *Service) restPatchDocument(w http.ResponseWriter, r *http.Request, p au
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSONREST(w, http.StatusOK, restDocument(d))
-}
-
-func requireDefaultDatabase(database string) error {
-	if database != "(default)" {
-		return fmt.Errorf("only database (default) is supported")
+	if err := s.ensureFirestoreDatabase(project, database); err != nil {
+		writeFirestoreRESTErr(w, err)
+		return
 	}
-	return nil
+	writeJSONREST(w, http.StatusOK, restDocument(d))
 }
 
 func restFieldsJSON(r *http.Request) (string, error) {
@@ -218,6 +239,20 @@ func writeFirestoreRESTErr(w http.ResponseWriter, err error) {
 		gcperrors.WriteREST(w, http.StatusConflict, gcperrors.StatusAlreadyExists, st.Message())
 	case codes.InvalidArgument:
 		gcperrors.InvalidArgument(w, st.Message())
+	case codes.FailedPrecondition:
+		gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusFailedPrecondition, st.Message())
+	case codes.OutOfRange:
+		gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusOutOfRange, st.Message())
+	case codes.Aborted:
+		gcperrors.WriteREST(w, http.StatusConflict, gcperrors.StatusAborted, st.Message())
+	case codes.ResourceExhausted:
+		gcperrors.WriteREST(w, http.StatusTooManyRequests, gcperrors.StatusResourceExhausted, st.Message())
+	case codes.Unimplemented:
+		gcperrors.WriteREST(w, http.StatusNotImplemented, gcperrors.StatusUnimplemented, st.Message())
+	case codes.Unavailable:
+		gcperrors.WriteREST(w, http.StatusServiceUnavailable, gcperrors.StatusUnavailable, st.Message())
+	case codes.DeadlineExceeded:
+		gcperrors.WriteREST(w, http.StatusGatewayTimeout, gcperrors.StatusDeadlineExceeded, st.Message())
 	default:
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, st.Message())
 	}

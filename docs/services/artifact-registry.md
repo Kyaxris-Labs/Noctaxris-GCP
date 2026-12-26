@@ -55,7 +55,7 @@ registry catch-all.
 | Method | Path | Result |
 |--------|------|--------|
 | `GET`/`HEAD` | `/v2/` | `200` `{}` plus `Docker-Distribution-API-Version: registry/2.0` (authenticated ping) |
-| `GET` | `/v2/token` | `200` token exchange (`token`/`access_token` reflect the supplied credential) |
+| `GET` | `/v2/token` | `200` token exchange; non-root callers receive a newly minted registered lab token (`expires_in: 3600`), root callers receive the supplied credential |
 | `POST` | `/v2/{name...}/blobs/uploads/` | `202` `Location` (uuid) |
 | `PUT` | `/v2/{name...}/blobs/uploads/{uuid}?digest=sha256:...` | `201`; blob stored by digest |
 | `HEAD`/`GET` | `/v2/{name...}/blobs/{digest}` | blob bytes |
@@ -106,9 +106,14 @@ row; otherwise the default project is `noctaxris-gcp-local`.
 | push (`POST` uploads, `PUT` blob/manifest) | `artifactregistry.repositories.uploadArtifacts` or `artifactregistry.dockerimages.create` |
 
 `GET /v2/` is an authenticated ping: any valid Bearer or Basic credential gets
-`200 {}` (docker login check), independent of repository IAM. `GET /v2/token`
-returns a token response echoing the supplied credential. `GET /v2/_catalog` is
-unregistered and returns `404 NAME_UNKNOWN`.
+`200 {}` (docker login check), independent of repository IAM. Its Bearer
+challenge omits `scope` because no repository resource was requested;
+repository paths challenge with `repository:{name}:pull` and `_catalog` uses
+`registry:catalog:*`. `GET /v2/token` returns a token response: non-root
+credentials receive a newly minted registered lab token with `expires_in: 3600`
+while root keeps its supplied token. `GET /v2/_catalog` is unregistered and
+returns `404 NAME_UNKNOWN`. REST repository, package, tag, file, and version
+lists accept `pageSize` / `pageToken` and return `nextPageToken`.
 
 ## Emulator limits
 

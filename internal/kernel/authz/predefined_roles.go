@@ -542,7 +542,8 @@ func cloudfunctionsDeveloperGrants(permission string) bool {
 func accesscontextmanagerViewerGrants(permission string) bool {
 	switch permission {
 	case "accesscontextmanager.policies.get", "accesscontextmanager.policies.list",
-		"accesscontextmanager.servicePerimeters.get", "accesscontextmanager.servicePerimeters.list":
+		"accesscontextmanager.servicePerimeters.get", "accesscontextmanager.servicePerimeters.list",
+		"accesscontextmanager.accessLevels.get", "accesscontextmanager.accessLevels.list":
 		return true
 	default:
 		return false
@@ -550,7 +551,7 @@ func accesscontextmanagerViewerGrants(permission string) bool {
 }
 
 func accesscontextmanagerEditorGrants(permission string) bool {
-	// policyEditor may update policies and mutate perimeters; policy create/delete stay admin-only.
+	// policyEditor may update policies and mutate perimeters/access levels; policy create/delete stay admin-only.
 	switch permission {
 	case "accesscontextmanager.policies.get",
 		"accesscontextmanager.policies.list",
@@ -559,7 +560,12 @@ func accesscontextmanagerEditorGrants(permission string) bool {
 		"accesscontextmanager.servicePerimeters.list",
 		"accesscontextmanager.servicePerimeters.create",
 		"accesscontextmanager.servicePerimeters.update",
-		"accesscontextmanager.servicePerimeters.delete":
+		"accesscontextmanager.servicePerimeters.delete",
+		"accesscontextmanager.accessLevels.get",
+		"accesscontextmanager.accessLevels.list",
+		"accesscontextmanager.accessLevels.create",
+		"accesscontextmanager.accessLevels.update",
+		"accesscontextmanager.accessLevels.delete":
 		return true
 	default:
 		return false

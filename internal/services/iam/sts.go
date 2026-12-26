@@ -25,7 +25,7 @@ func (h *Handler) MountSTS(mux *http.ServeMux) {
 // Required: grant_type=token-exchange, audience (provider resource name), subject_token.
 // Returns access_token registered as principal wif:{providerID}:{subject}.
 func (h *Handler) stsToken(w http.ResponseWriter, r *http.Request) {
-	grantType, audience, subjectToken, subjectTokenType := "", "", "", ""
+	grantType, audience, subjectToken, subjectTokenType, scopeRaw := "", "", "", "", ""
 	ct := r.Header.Get("Content-Type")
 	if strings.Contains(ct, "application/json") {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -34,13 +34,14 @@ func (h *Handler) stsToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			GrantType        string `json:"grantType"`
-			GrantTypeSnake   string `json:"grant_type"`
-			Audience         string `json:"audience"`
-			SubjectToken     string `json:"subjectToken"`
-			SubjectTokenSnake string `json:"subject_token"`
-			SubjectTokenType string `json:"subjectTokenType"`
-			SubjectTokenTypeSnake string `json:"subject_token_type"`
+			GrantType             string          `json:"grantType"`
+			GrantTypeSnake        string          `json:"grant_type"`
+			Audience              string          `json:"audience"`
+			SubjectToken          string          `json:"subjectToken"`
+			SubjectTokenSnake     string          `json:"subject_token"`
+			SubjectTokenType      string          `json:"subjectTokenType"`
+			SubjectTokenTypeSnake string          `json:"subject_token_type"`
+			Scope                 stringListValue `json:"scope"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
 			gcperrors.InvalidArgument(w, "invalid JSON body")
@@ -50,6 +51,7 @@ func (h *Handler) stsToken(w http.ResponseWriter, r *http.Request) {
 		audience = req.Audience
 		subjectToken = firstNonEmpty(req.SubjectToken, req.SubjectTokenSnake)
 		subjectTokenType = firstNonEmpty(req.SubjectTokenType, req.SubjectTokenTypeSnake)
+		scopeRaw = strings.Join(req.Scope, " ")
 	} else {
 		_ = r.ParseForm()
 		vals := r.Form
@@ -61,6 +63,7 @@ func (h *Handler) stsToken(w http.ResponseWriter, r *http.Request) {
 		audience = vals.Get("audience")
 		subjectToken = vals.Get("subject_token")
 		subjectTokenType = vals.Get("subject_token_type")
+		scopeRaw = strings.Join(vals["scope"], " ")
 	}
 	if grantType != GrantTypeTokenExchange {
 		gcperrors.InvalidArgument(w, "grant_type must be "+GrantTypeTokenExchange)
@@ -111,17 +114,24 @@ func (h *Handler) stsToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principalEmail := "wif:" + prov.ProviderID + ":" + subject
+	scopes := authn.NormalizeScopes([]string{scopeRaw})
+	if len(scopes) > 0 {
+		if err := authn.ValidateOAuthScopes(scopes); err != nil {
+			gcperrors.InvalidArgument(w, "invalid scope")
+			return
+		}
+	}
 	token := newAccessToken()
 	expire := h.now().Add(time.Hour)
-	if err := h.Store.PutAccessToken(authn.HashToken(token), principalEmail, expire); err != nil {
+	if err := h.Store.PutAccessTokenWithScopes(authn.HashToken(token), principalEmail, expire, scopes); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token":     token,
+		"access_token":      token,
 		"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
-		"token_type":       "Bearer",
-		"expires_in":       3600,
+		"token_type":        "Bearer",
+		"expires_in":        3600,
 	})
 }
 

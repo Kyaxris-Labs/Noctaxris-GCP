@@ -72,6 +72,9 @@ REST on the shared listener (`http://127.0.0.1:4588`).
 | `PATCH` | `/v2/projects/{p}/locations/{loc}/services/{svc}` |
 | `DELETE` | `/v2/projects/{p}/locations/{loc}/services/{svc}` |
 | `GET` | `/v2/projects/{p}/locations/{loc}/services/{svc}/revisions` |
+| `GET` | `/v2/projects/{p}/locations/{loc}/services/{svc}/revisions/{revision}` |
+| `GET` | `/v2/projects/{p}/locations/{loc}/operations` and `.../operations/{operation}` (completed service operations) |
+| `GET` | `/v2/projects/{p}/locations` and `/v2/projects/{p}/locations/{location}` |
 | `POST`/`GET` | `/v2/projects/{p}/locations/{loc}/services/{svc}:invoke` |
 | `GET`/`POST` | `.../services/{svc}:getIamPolicy` / `:setIamPolicy` / `:testIamPermissions` |
 | `POST` | `/v2/projects/{p}/locations/{loc}/jobs?jobId=` |
@@ -82,7 +85,12 @@ REST on the shared listener (`http://127.0.0.1:4588`).
 Admin API v2 service GET and list requests rewrite the returned `uri` scheme/host
 to `http://<request Host>` when the stored `uri` has a host (the path is kept).
 Create/update Operation `response` objects and Knative responses return the
-stored URI unchanged.
+stored URI unchanged. Revision list/get responses use sanitized template fields
+and allocate a stable revision UID derived from the revision resource name; lab
+template fields (`labResponseBody`, `labStatusCode`, `labDelayMs`) never appear
+in revision JSON. Service `:invoke` is IAM-gated like the browser `/run/` route:
+anonymous callers succeed when the service has `invokerIamDisabled` or an
+`allUsers` `roles/run.invoker` binding, and otherwise receive 403.
 
 ### Knative Serving v1
 

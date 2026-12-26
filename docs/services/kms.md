@@ -67,7 +67,7 @@ Cloud KMS IAM policies use the shared `iam_policies` table keyed by the key ring
 
 Destroying a version sets state `DESTROYED`. Later crypto ops return `FAILED_PRECONDITION`. Lab `:restore` returns the version to `ENABLED`.
 
-`:decrypt` responses include `plaintext` and `plaintextCrc32c` (not the encrypt-only `verifiedPlaintextCrc32c` / `verifiedAdditionalAuthenticatedDataCrc32c` fields). `cryptoKeys.list` includes each key's `primary` version, matching `cryptoKeys.get`.
+`:decrypt` responses include `plaintext` and `plaintextCrc32c` (not the encrypt-only `verifiedPlaintextCrc32c` / `verifiedAdditionalAuthenticatedDataCrc32c` fields). `cryptoKeys.list` includes each key's `primary` version, matching `cryptoKeys.get`. Key ring, crypto key, and key version list endpoints accept `pageSize` / `pageToken` and return `nextPageToken`. `:testIamPermissions` rejects empty, comma-containing, or wildcard permission names with HTTP 400.
 
 ## Authz
 

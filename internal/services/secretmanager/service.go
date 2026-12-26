@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"net/http"
@@ -268,6 +269,10 @@ func (s *Service) httpListSecrets(w http.ResponseWriter, r *http.Request) {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
+	if err := validateSecretFilter(filter); err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
 	secrets := make([]map[string]any, 0, len(list))
 	for i := range list {
 		if !secretMatchesFilter(&list[i], filter) {
@@ -276,7 +281,7 @@ func (s *Service) httpListSecrets(w http.ResponseWriter, r *http.Request) {
 		secrets = append(secrets, secretJSON(&list[i]))
 	}
 	page, next := paginateSecretList(secrets, offset, limit)
-	out := map[string]any{"secrets": page}
+	out := map[string]any{"secrets": page, "totalSize": len(secrets)}
 	if next != "" {
 		out["nextPageToken"] = next
 	}
@@ -697,7 +702,12 @@ func (s *Service) httpListVersions(w http.ResponseWriter, r *http.Request) {
 		gcperrors.InvalidArgument(w, perr.Error())
 		return
 	}
-	list, err := s.Store.ListSecretVersions(name, parseSecretVersionStateFilter(r.URL.Query().Get("filter")))
+	stateFilter, ferr := parseSecretVersionStateFilter(r.URL.Query().Get("filter"))
+	if ferr != nil {
+		gcperrors.InvalidArgument(w, ferr.Error())
+		return
+	}
+	list, err := s.Store.ListSecretVersions(name, stateFilter)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -707,7 +717,7 @@ func (s *Service) httpListVersions(w http.ResponseWriter, r *http.Request) {
 		versions = append(versions, versionJSON(&list[i]))
 	}
 	page, next := paginateSecretList(versions, offset, limit)
-	out := map[string]any{"versions": page}
+	out := map[string]any{"versions": page, "totalSize": len(versions)}
 	if next != "" {
 		out["nextPageToken"] = next
 	}
@@ -777,21 +787,27 @@ func secretJSON(sec *store.Secret) map[string]any {
 	return out
 }
 
-func parseSecretVersionStateFilter(filter string) string {
+func parseSecretVersionStateFilter(filter string) (string, error) {
 	filter = strings.TrimSpace(filter)
 	if filter == "" {
-		return ""
+		return "", nil
 	}
-	// Lab subset: state:ENABLED | state="ENABLED" | state:DISABLED | ...
+	// Lab subset: state:ENABLED | state="ENABLED" | state=ENABLED | ENABLED.
 	filter = strings.ReplaceAll(filter, `"`, "")
 	lower := strings.ToLower(filter)
+	value := filter
 	switch {
 	case strings.HasPrefix(lower, "state:"):
-		return strings.ToUpper(strings.TrimSpace(filter[len("state:"):]))
+		value = strings.TrimSpace(filter[len("state:"):])
 	case strings.HasPrefix(lower, "state="):
-		return strings.ToUpper(strings.TrimSpace(filter[len("state="):]))
+		value = strings.TrimSpace(filter[len("state="):])
+	}
+	value = strings.ToUpper(strings.TrimSpace(value))
+	switch value {
+	case "ENABLED", "DISABLED", "DESTROYED", "STATE_UNSPECIFIED":
+		return value, nil
 	default:
-		return strings.ToUpper(filter)
+		return "", fmt.Errorf("invalid filter %q", filter)
 	}
 }
 
@@ -801,6 +817,9 @@ func versionJSON(v *store.SecretVersion) map[string]any {
 		"createTime": v.CreatedAt,
 		"etag":       secretEtag(v.Name, v.State, v.CreatedAt, v.DestroyedAt),
 		"state":      v.State,
+		"replicationStatus": map[string]any{
+			"automatic": map[string]any{},
+		},
 	}
 	if v.DestroyedAt != "" {
 		out["destroyTime"] = v.DestroyedAt
@@ -853,12 +872,53 @@ func parseSecretVersionListPage(r *http.Request) (offset, limit int, err error) 
 	return parseSecretPageQuery(r)
 }
 
+func validateSecretFilter(filter string) error {
+	filter = strings.TrimSpace(filter)
+	if filter == "" {
+		return nil
+	}
+	for _, clause := range strings.Fields(filter) {
+		if strings.EqualFold(clause, "and") {
+			continue
+		}
+		clause = strings.Trim(clause, `"`)
+		switch {
+		case strings.HasPrefix(clause, "labels."):
+			kv := strings.TrimPrefix(clause, "labels.")
+			key, want, ok := strings.Cut(kv, "=")
+			if !ok || key == "" || want == "" {
+				return fmt.Errorf("invalid filter %q", clause)
+			}
+		case strings.HasPrefix(clause, "labels:"):
+			kv := strings.TrimPrefix(clause, "labels:")
+			key, want, ok := strings.Cut(kv, "=")
+			if !ok || key == "" || want == "" {
+				return fmt.Errorf("invalid filter %q", clause)
+			}
+		case strings.HasPrefix(clause, "name:"):
+			if strings.TrimPrefix(clause, "name:") == "" {
+				return fmt.Errorf("invalid filter %q", clause)
+			}
+		case strings.HasPrefix(clause, "name="):
+			if strings.TrimPrefix(clause, "name=") == "" {
+				return fmt.Errorf("invalid filter %q", clause)
+			}
+		default:
+			return fmt.Errorf("invalid filter %q", clause)
+		}
+	}
+	return nil
+}
+
 func secretMatchesFilter(sec *store.Secret, filter string) bool {
 	filter = strings.TrimSpace(filter)
 	if filter == "" {
 		return true
 	}
 	for _, clause := range strings.Fields(filter) {
+		if strings.EqualFold(clause, "and") {
+			continue
+		}
 		clause = strings.Trim(clause, `"`)
 		switch {
 		case strings.HasPrefix(clause, "labels."):
@@ -1008,7 +1068,7 @@ func (s *Service) ListSecrets(ctx context.Context, req *secretmanagerpb.ListSecr
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
-	out := &secretmanagerpb.ListSecretsResponse{}
+	out := &secretmanagerpb.ListSecretsResponse{TotalSize: int32(len(list))}
 	for i := range list {
 		out.Secrets = append(out.Secrets, secretPB(&list[i]))
 	}
@@ -1244,11 +1304,15 @@ func (s *Service) ListSecretVersions(ctx context.Context, req *secretmanagerpb.L
 	if err := s.requireSecretGRPC(ctx, "secretmanager.versions.list", req.GetParent(), project); err != nil {
 		return nil, err
 	}
-	list, err := s.Store.ListSecretVersions(req.GetParent(), parseSecretVersionStateFilter(req.GetFilter()))
+	stateFilter, ferr := parseSecretVersionStateFilter(req.GetFilter())
+	if ferr != nil {
+		return nil, status.Error(codes.InvalidArgument, ferr.Error())
+	}
+	list, err := s.Store.ListSecretVersions(req.GetParent(), stateFilter)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
-	out := &secretmanagerpb.ListSecretVersionsResponse{}
+	out := &secretmanagerpb.ListSecretVersionsResponse{TotalSize: int32(len(list))}
 	for i := range list {
 		out.Versions = append(out.Versions, versionPB(&list[i]))
 	}

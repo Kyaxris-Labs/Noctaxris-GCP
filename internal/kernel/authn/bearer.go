@@ -24,12 +24,24 @@ var ErrInvalidToken = errors.New("invalid authentication credentials")
 type Principal struct {
 	Email  string
 	IsRoot bool
+	// Scopes carries explicit OAuth scopes registered for the token. A nil or
+	// empty slice means the token is unscoped and keeps full compatibility access.
+	Scopes []string
 }
+
+// HasExplicitScopes reports whether the principal is restricted by explicit OAuth scopes.
+func (p Principal) HasExplicitScopes() bool { return len(p.Scopes) > 0 }
 
 // TokenLookup resolves a registered access token hash to a principal email.
 // Returns sql.ErrNoRows-shaped absence via ( "", false, nil ) or an error.
 type TokenLookup interface {
 	LookupAccessToken(tokenHash string, now time.Time) (principalEmail string, ok bool, err error)
+}
+
+// ScopeLookup optionally resolves explicit OAuth scopes registered for a token hash.
+// found=false means the token was minted without explicit scopes (full access compatibility).
+type ScopeLookup interface {
+	LookupAccessTokenScopes(tokenHash string) (scopes []string, found bool, err error)
 }
 
 // ToolkitUserStatus reports whether an Identity Toolkit localId is disabled.
@@ -99,7 +111,8 @@ func (a *Authenticator) AuthenticateToken(token string) (Principal, error) {
 	if a.Now != nil {
 		now = a.Now()
 	}
-	email, ok, err := a.Tokens.LookupAccessToken(HashToken(token), now)
+	tokenHash := HashToken(token)
+	email, ok, err := a.Tokens.LookupAccessToken(tokenHash, now)
 	if err != nil {
 		return Principal{}, err
 	}
@@ -112,7 +125,17 @@ func (a *Authenticator) AuthenticateToken(token string) (Principal, error) {
 		}
 		return Principal{}, ErrInvalidToken
 	}
-	return Principal{Email: email, IsRoot: false}, nil
+	p := Principal{Email: email, IsRoot: false}
+	if scoped, ok := a.Tokens.(ScopeLookup); ok {
+		scopes, found, serr := scoped.LookupAccessTokenScopes(tokenHash)
+		if serr != nil {
+			return Principal{}, serr
+		}
+		if found && len(scopes) > 0 {
+			p.Scopes = append([]string(nil), scopes...)
+		}
+	}
+	return p, nil
 }
 
 // labOIDCPrincipal accepts RS256 lab OIDC JWTs (jose; alg=none rejected).
@@ -243,6 +266,11 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 		if strings.HasPrefix(path, "/run/") {
 			return true
 		}
+		// Cloud Run service :invoke is an IAM-gated data-plane call. It must
+		// accept anonymous callers so allUsers invoker bindings can evaluate.
+		if isCloudRunInvokePath(path) {
+			return true
+		}
 		// oidc-lab discovery/JWKS (STS verify self-fetch must not require Bearer).
 		if strings.HasPrefix(path, "/_noctaxris-gcp/oidc-lab/.well-known/") ||
 			strings.HasPrefix(path, "/_lab/oidc-lab/.well-known/") {
@@ -253,6 +281,21 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 		}
 		return false
 	}
+}
+
+func isCloudRunInvokePath(path string) bool {
+	parts := strings.Split(path, "/")
+	if len(parts) != 8 || (parts[1] != "v2" && parts[1] != "v1") {
+		return false
+	}
+	if parts[2] != "projects" || parts[4] != "locations" || parts[6] != "services" {
+		return false
+	}
+	if parts[3] == "" || parts[5] == "" {
+		return false
+	}
+	service, action, ok := strings.Cut(parts[7], ":")
+	return ok && service != "" && action == "invoke" && !strings.Contains(service, ":")
 }
 
 func identityToolkitTenantClientPath(path string) bool {

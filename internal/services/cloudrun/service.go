@@ -49,17 +49,20 @@ type principalFunc func(*http.Request) (authn.Principal, bool)
 func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("GET /v2/projects/{project}/locations", s.wrap(principalFrom, s.listLocations))
 	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}", s.wrap(principalFrom, s.getLocation))
+	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/operations", s.wrap(principalFrom, s.listOperations))
+	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/operations/{operation}", s.wrap(principalFrom, s.getOperation))
 	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/services", s.wrap(principalFrom, s.listServices))
 	mux.HandleFunc("POST /v2/projects/{project}/locations/{location}/services", s.wrap(principalFrom, s.createService))
-	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.getOrInvoke))
-	mux.HandleFunc("POST /v2/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.getOrInvoke))
+	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/services/{service}", s.wrapOptional(principalFrom, s.getOrInvoke))
+	mux.HandleFunc("POST /v2/projects/{project}/locations/{location}/services/{service}", s.wrapOptional(principalFrom, s.getOrInvoke))
 	mux.HandleFunc("PATCH /v2/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.patchService))
 	mux.HandleFunc("DELETE /v2/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.deleteService))
 	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/services/{service}/revisions", s.wrap(principalFrom, s.listRevisions))
+	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/services/{service}/revisions/{revision}", s.wrap(principalFrom, s.getRevision))
 	// Cloud Run v1 REST IAM paths used by gcloud (for example
 	// GET /v1/projects/{p}/locations/{l}/services/{s}:getIamPolicy).
-	mux.HandleFunc("GET /v1/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.getOrInvoke))
-	mux.HandleFunc("POST /v1/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.getOrInvoke))
+	mux.HandleFunc("GET /v1/projects/{project}/locations/{location}/services/{service}", s.wrapOptional(principalFrom, s.getOrInvoke))
+	mux.HandleFunc("POST /v1/projects/{project}/locations/{location}/services/{service}", s.wrapOptional(principalFrom, s.getOrInvoke))
 
 	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/jobs", s.wrap(principalFrom, s.listJobs))
 	mux.HandleFunc("POST /v2/projects/{project}/locations/{location}/jobs", s.wrap(principalFrom, s.createJob))
@@ -133,6 +136,16 @@ func (s *Service) wrap(principalFrom principalFunc, h handlerFunc) http.HandlerF
 		if !ok {
 			gcperrors.Unauthenticated(w, "")
 			return
+		}
+		h(w, r, p)
+	}
+}
+
+func (s *Service) wrapOptional(principalFrom principalFunc, h handlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, ok := principalFrom(r)
+		if !ok {
+			p = authn.Principal{}
 		}
 		h(w, r, p)
 	}
@@ -507,7 +520,7 @@ func (s *Service) listRevisions(w http.ResponseWriter, r *http.Request, p authn.
 	project := r.PathValue("project")
 	location := r.PathValue("location")
 	id, _ := splitAction(r.PathValue("service"))
-	if err := s.require(p, "run.services.get", project); err != nil {
+	if err := s.require(p, "run.revisions.list", project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
@@ -521,6 +534,7 @@ func (s *Service) listRevisions(w http.ResponseWriter, r *http.Request, p authn.
 		gcperrors.NotFound(w, "Service not found")
 		return
 	}
+	_ = svc
 	revs, err := s.Store.ListRunRevisions(name)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -528,21 +542,7 @@ func (s *Service) listRevisions(w http.ResponseWriter, r *http.Request, p authn.
 	}
 	items := make([]map[string]any, 0, len(revs))
 	for _, rev := range revs {
-		var tpl any
-		_ = json.Unmarshal([]byte(rev.TemplateJSON), &tpl)
-		items = append(items, map[string]any{
-			"name":               rev.Name,
-			"uid":                fmt.Sprintf("%s-%05d", svc.UID, rev.Generation),
-			"createTime":         rev.CreatedAt,
-			"generation":         strconv.FormatInt(rev.Generation, 10),
-			"containers":         containersFromTemplate(tpl),
-			"service":            name,
-			"reconciling":        false,
-			"observedGeneration": strconv.FormatInt(rev.Generation, 10),
-			"conditions": []map[string]any{
-				{"type": "Ready", "state": "CONDITION_SUCCEEDED", "message": "lab revision ready"},
-			},
-		})
+		items = append(items, revisionJSON(rev))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revisions": items})
 }
@@ -954,10 +954,19 @@ func toServiceJSON(svc store.RunService) map[string]any {
 // writeDoneOperation returns a completed LRO so google_cloud_run_v2_service
 // (OpAsync) does not treat the service resource name as an unfinished operation.
 func writeDoneOperation(w http.ResponseWriter, project, location, opID string, response any) {
+	typed := response
+	if m, ok := response.(map[string]any); ok {
+		copied := make(map[string]any, len(m)+1)
+		for k, v := range m {
+			copied[k] = v
+		}
+		copied["@type"] = serviceResponseType
+		typed = copied
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name":     fmt.Sprintf("projects/%s/locations/%s/operations/%s", project, location, opID),
 		"done":     true,
-		"response": response,
+		"response": typed,
 	})
 }
 

@@ -41,9 +41,12 @@ func (s *Server) authenticateGRPC(ctx context.Context) (context.Context, error) 
 	return context.WithValue(ctx, ctxPrincipal, p), nil
 }
 
-func (s *Server) unaryAuthInterceptor(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+func (s *Server) unaryAuthInterceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 	ctx, err := s.authenticateGRPC(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := enforceGRPCScopes(ctx, info); err != nil {
 		return nil, err
 	}
 	return handler(ctx, req)
@@ -56,12 +59,56 @@ type authStream struct {
 
 func (s authStream) Context() context.Context { return s.ctx }
 
-func (s *Server) streamAuthInterceptor(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+func (s *Server) streamAuthInterceptor(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 	ctx, err := s.authenticateGRPC(ss.Context())
 	if err != nil {
 		return err
 	}
+	if err := enforceGRPCStreamScopes(ctx, info); err != nil {
+		return err
+	}
 	return handler(srv, authStream{ServerStream: ss, ctx: ctx})
+}
+
+func enforceGRPCScopes(ctx context.Context, info *grpc.UnaryServerInfo) error {
+	p, ok := PrincipalFromContext(ctx)
+	if !ok {
+		return status.Error(codes.Unauthenticated, "Request is missing required authentication credential.")
+	}
+	fullMethod := ""
+	if info != nil {
+		fullMethod = info.FullMethod
+	}
+	return enforceGRPCScopePrincipal(p, fullMethod)
+}
+
+func enforceGRPCStreamScopes(ctx context.Context, info *grpc.StreamServerInfo) error {
+	p, ok := PrincipalFromContext(ctx)
+	if !ok {
+		return status.Error(codes.Unauthenticated, "Request is missing required authentication credential.")
+	}
+	fullMethod := ""
+	if info != nil {
+		fullMethod = info.FullMethod
+	}
+	return enforceGRPCScopePrincipal(p, fullMethod)
+}
+
+func enforceGRPCScopePrincipal(p authn.Principal, fullMethod string) error {
+	if p.IsRoot || !p.HasExplicitScopes() {
+		return nil
+	}
+	req := grpcScopeRequirement(fullMethod)
+	if !req.mapped {
+		if authn.ScopeGrantsAllAPIs(p.Scopes) {
+			return nil
+		}
+		return status.Error(codes.PermissionDenied, authn.InsufficientScopeMessage)
+	}
+	if !authn.ScopeAllowsAny(p.Scopes, req.services, req.access) {
+		return status.Error(codes.PermissionDenied, authn.InsufficientScopeMessage)
+	}
+	return nil
 }
 
 // newGRPCServer builds a gRPC server with Bearer auth interceptors.

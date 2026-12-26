@@ -39,6 +39,8 @@ the SA resource name.
 | Get WIF provider | `GET` | `.../workloadIdentityPools/{pool}/providers/{provider}` |
 | Patch WIF provider | `PATCH` | `.../workloadIdentityPools/{pool}/providers/{provider}` |
 | Delete WIF provider | `DELETE` | `.../workloadIdentityPools/{pool}/providers/{provider}` |
+| Create predefined role list | `GET` | `/v1/roles` (`pageSize` / `pageToken`) |
+| Get predefined role | `GET` | `/v1/roles/{roleId}` (`roles/{roleId}` spelling accepted) |
 | Create custom role | `POST` | `/v1/projects/{project}/roles` |
 | List custom roles | `GET` | `/v1/projects/{project}/roles` |
 | Get custom role | `GET` | `/v1/projects/{project}/roles/{roleId}` |
@@ -51,6 +53,12 @@ the SA resource name.
 Permissions: `iam.serviceAccounts.*`, `iam.serviceAccountKeys.*`,
 `iam.roles.*`, `iam.workloadIdentityPools.*`, `iam.workloadIdentityPoolProviders.*` on
 `projects/{project}` (custom methods use the same project resource for authz).
+Predefined roles are available through authenticated `GET /v1/roles` and
+`GET /v1/roles/{roleId}` (pagination supported) for discovery, while custom
+roles stay under `/v1/projects/{project}/roles`. Service account JSON includes
+`etag`; newly created service-account credentials JSON includes
+`client_x509_cert_url` alongside `auth_provider_x509_cert_url` and
+`universe_domain`.
 List service accounts accepts `pageSize` / `pageToken` and returns
 `nextPageToken`. REST `:setIamPolicy` requires a top-level `policy` object; a
 body without `policy` returns HTTP 400 and leaves the stored policy unchanged.

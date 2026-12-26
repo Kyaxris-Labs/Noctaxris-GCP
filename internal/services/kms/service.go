@@ -243,9 +243,14 @@ func (s *Service) getKeyRing(w http.ResponseWriter, _ *http.Request, p authn.Pri
 	writeJSON(w, http.StatusOK, map[string]any{"name": kr.Name, "createTime": kr.CreatedAt})
 }
 
-func (s *Service) listKeyRings(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location string) {
+func (s *Service) listKeyRings(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location string) {
 	if err := s.require(p, "cloudkms.keyRings.list", project); err != nil {
 		writeAuthzErr(w, err)
+		return
+	}
+	offset, limit, perr := restlab.ParsePageParams(r, 100, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
 		return
 	}
 	list, err := s.Store.ListKMSKeyRings(project, location)
@@ -257,7 +262,12 @@ func (s *Service) listKeyRings(w http.ResponseWriter, _ *http.Request, p authn.P
 	for _, kr := range list {
 		items = append(items, map[string]any{"name": kr.Name, "createTime": kr.CreatedAt})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"keyRings": items})
+	page, next := restlab.PageSlice(items, offset, limit)
+	out := map[string]any{"keyRings": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) createCryptoKey(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing string) {
@@ -461,10 +471,22 @@ func (s *Service) updateCryptoKey(w http.ResponseWriter, r *http.Request, p auth
 	writeJSON(w, http.StatusOK, cryptoKeyResource(updated.Name, updated.Purpose, updated.Algorithm, updated.LabelsJSON, updated.CreatedAt, primaryName, primaryState, primaryCreate))
 }
 
-func (s *Service) listCryptoKeys(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing string) {
+func (s *Service) listCryptoKeys(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing string) {
 	krName := keyRingName(project, location, keyRing)
 	if err := s.requireAny(p, "cloudkms.cryptoKeys.list", krName, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
+		return
+	}
+	if _, ok, err := s.Store.GetKMSKeyRing(krName); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "KeyRing not found")
+		return
+	}
+	offset, limit, perr := restlab.ParsePageParams(r, 100, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
 		return
 	}
 	list, err := s.Store.ListKMSCryptoKeys(krName)
@@ -481,7 +503,12 @@ func (s *Service) listCryptoKeys(w http.ResponseWriter, _ *http.Request, p authn
 		}
 		items = append(items, cryptoKeyResource(k.Name, k.Purpose, k.Algorithm, k.LabelsJSON, k.CreatedAt, primaryName, primaryState, primaryCreate))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cryptoKeys": items})
+	page, next := restlab.PageSlice(items, offset, limit)
+	out := map[string]any{"cryptoKeys": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) getKeyRingIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing string) {
@@ -632,6 +659,12 @@ func (s *Service) testIamPermissionsOnResource(w http.ResponseWriter, r *http.Re
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
 			gcperrors.InvalidArgument(w, "invalid testIamPermissions body")
+			return
+		}
+	}
+	for _, permission := range req.Permissions {
+		if strings.TrimSpace(permission) == "" || strings.ContainsAny(permission, "*?,") {
+			gcperrors.InvalidArgument(w, "permissions must be comma-free names without wildcards or empty entries")
 			return
 		}
 	}
@@ -998,7 +1031,7 @@ func (s *Service) restoreVersion(w http.ResponseWriter, _ *http.Request, p authn
 	})
 }
 
-func (s *Service) listKeyVersions(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
+func (s *Service) listKeyVersions(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
 	keyName := cryptoKeyName(project, location, keyRing, cryptoKey)
 	if err := s.requireAny(p, "cloudkms.cryptoKeyVersions.list", keyName, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
@@ -1009,6 +1042,11 @@ func (s *Service) listKeyVersions(w http.ResponseWriter, _ *http.Request, p auth
 		return
 	} else if !ok {
 		gcperrors.NotFound(w, "CryptoKey not found")
+		return
+	}
+	offset, limit, perr := restlab.ParsePageParams(r, 100, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
 		return
 	}
 	list, err := s.Store.ListKMSKeyVersions(keyName)
@@ -1022,7 +1060,12 @@ func (s *Service) listKeyVersions(w http.ResponseWriter, _ *http.Request, p auth
 			"name": v.Name, "state": v.State, "createTime": v.CreatedAt,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cryptoKeyVersions": items})
+	page, next := restlab.PageSlice(items, offset, limit)
+	out := map[string]any{"cryptoKeyVersions": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) getKeyVersion(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing, cryptoKey, version string) {
