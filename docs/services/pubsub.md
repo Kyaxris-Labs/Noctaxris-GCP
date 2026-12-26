@@ -32,10 +32,10 @@ REST paths (colon actions live inside path wildcards):
 - `PUT|GET|DELETE /v1/projects/{p}/snapshots/{snap}`
 - `GET /v1/projects/{p}/snapshots`
 
-REST `:publish` message `data` accepts a JSON string (decoded as base64 when
-valid, otherwise treated as raw UTF-8) or another non-string JSON value (for
-example an object or array), normalized to compact UTF-8 JSON bytes. Missing or
-`null` data is empty.
+REST `:publish` message `data` accepts a base64 JSON string (standard or raw
+alphabet); an invalid base64 string, number, or boolean is rejected with HTTP
+400, while a JSON object or array is normalized to compact UTF-8 JSON bytes.
+Missing or `null` data is empty, and an empty `messages` list is rejected.
 
 Create snapshot body: `{"subscription":"projects/.../subscriptions/...","labels":{...}}`.
 Response includes `name`, `topic` (from the subscription), `expireTime` (lab: create+7d), and `labels`.
@@ -59,16 +59,11 @@ wrapped delivery body for tests.
 
 ### Authz
 
-`pubsub.topics.publish` is checked on the topic resource `projects/{projectId}/topics/{topicId}`. `pubsub.subscriptions.consume` (Pull, Acknowledge, ModifyAckDeadline, StreamingPull, Seek) and `pubsub.subscriptions.update` (REST `PATCH`, `:modifyPushConfig`, gRPC UpdateSubscription and ModifyPushConfig) are checked on the subscription resource `projects/{projectId}/subscriptions/{subscriptionId}`. gRPC uses the caller-supplied name. REST builds that name from the project and id in the path. The name has to be those four segments, with a non-empty project and id. An empty string, a project-only `projects/{projectId}`, a missing id, an extra segment, or any other shape is rejected with invalid argument before IAM is evaluated, on both gRPC and REST. A project binding still grants publish, consume, or update for every well-formed topic or subscription in that project, because the evaluator walks the parent project. Permission is checked before existence, so a well-formed name the caller cannot use is permission denied even when the topic or subscription is absent.
+`pubsub.topics.publish` is checked on the topic resource `projects/{projectId}/topics/{topicId}`. `pubsub.subscriptions.consume` (Pull, Acknowledge, ModifyAckDeadline, StreamingPull, Seek) and `pubsub.subscriptions.update` (REST `PATCH`, `:modifyPushConfig`, gRPC UpdateSubscription and ModifyPushConfig) are checked on the subscription resource `projects/{projectId}/subscriptions/{subscriptionId}`. gRPC uses the caller-supplied name. REST builds that name from the project and id in the path. The name has to be those four segments, with a non-empty project and id. An empty string, a project-only `projects/{projectId}`, a missing id, an extra segment, or any other shape is rejected with invalid argument before IAM is evaluated, on both gRPC and REST. A project binding still grants publish, consume, or update for every well-formed topic or subscription in that project, because the evaluator walks the parent project. Permission is checked before existence, so a well-formed name the caller cannot use is permission denied even when the topic or subscription is absent. `roles/pubsub.publisher` grants only `pubsub.topics.publish`; `roles/pubsub.subscriber` grants `pubsub.subscriptions.consume`, `pubsub.snapshots.seek`, and `pubsub.topics.attachSubscription`; metadata reads need a viewer role.
 
 REST topic GET and subscription GET check `pubsub.topics.get` / `pubsub.subscriptions.get` on the topic or subscription resource; project bindings still grant through the parent. gRPC GetTopic and GetSubscription remain project-scoped (`projects/{projectId}`). List, create, delete, topic PATCH, snapshots, and `pubsub.topics.attachSubscription` stay on `projects/{projectId}`; REST subscription PATCH stays on the subscription resource. CreateSubscription also requires `pubsub.topics.attachSubscription` on the topic's project. OIDC push config requires `iam.serviceAccounts.actAs` as above.
 
-REST `POST .../topics/{topic}:testIamPermissions` and
-`POST .../subscriptions/{sub}:testIamPermissions` require a Bearer principal and
-evaluate each requested permission on the topic/subscription resource or the
-parent project (`TestIamPermissionsAny`), returning the granted subset as
-`{"permissions":[...]}`. They do not check resource existence and do not require
-a separate permission to call.
+REST topic and subscription custom methods accept `POST` for `:getIamPolicy`, `:setIamPolicy`, and `:testIamPermissions` (`pubsub.topics.getIamPolicy|setIamPolicy`, `pubsub.subscriptions.getIamPolicy|setIamPolicy`; topic/subscription GET paths also accept `:getIamPolicy`). Policy writes enforce etag concurrency and return the stored policy; `testIamPermissions` rejects empty or wildcard permission names and returns an empty list for a missing resource. Topic and subscription list calls accept `pageSize` / `pageToken` and return `nextPageToken`. REST subscription `PATCH` merges only the fields named by `updateMask` (top-level or field-mask entries). REST `:publish` rejects an empty `messages` list and invalid base64 or non-object/array JSON `data`.
 
 When `NOCTAXRIS_GCP_VPCSC_ENFORCE` is on, publish (gRPC and REST) also checks VPC
 Service Controls for `pubsub.googleapis.com`. The caller project is the SA email

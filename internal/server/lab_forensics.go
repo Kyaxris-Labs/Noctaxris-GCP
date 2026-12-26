@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/jwtutil"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 )
 
@@ -325,6 +327,11 @@ func rewriteLabHostPath(r *http.Request) {
 		if path == "" || path == "/" {
 			r.URL.Path = "/token"
 		}
+	case "securetoken.googleapis.com":
+		// Identity Toolkit refresh-token exchange endpoint.
+		if path == "/v1/token" {
+			r.URL.Path = "/securetoken.googleapis.com/v1/token"
+		}
 	case "accounts.google.com":
 		// Legacy token endpoint alias used by some clients.
 		if path == "/o/oauth2/token" {
@@ -335,22 +342,118 @@ func rewriteLabHostPath(r *http.Request) {
 
 func (s *Server) handleComputeMetadata(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Metadata-Flavor") != "Google" {
-		gcperrors.Unauthenticated(w, "Metadata-Flavor: Google is required")
+		http.Error(w, "Missing required header: Metadata-Flavor: Google", http.StatusForbidden)
+		return
+	}
+	if strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" {
+		http.Error(w, "Invalid request. Requests with X-Forwarded-For header are not allowed", http.StatusForbidden)
 		return
 	}
 	project := s.cfg.ProjectID
 	if project == "" {
 		project = "noctaxris-gcp-local"
 	}
+	projectNumber := store.LabProjectNumber(project)
 	email := "runtime@" + project + ".iam.gserviceaccount.com"
 	path := strings.TrimPrefix(r.URL.Path, "/computeMetadata/v1")
 	path = strings.Trim(path, "/")
 	w.Header().Set("Metadata-Flavor", "Google")
-	switch {
-	case path == "" || path == "instance" || path == "instance/service-accounts" || path == "instance/service-accounts/":
+	numValue, _ := strconv.ParseInt(projectNumber, 10, 64)
+	instanceID := strconv.FormatInt(numValue*1000+1, 10)
+	hostname := "noctaxris-gcp-runtime.c." + project + ".internal"
+	zone := "projects/" + projectNumber + "/zones/us-central1-a"
+	machineType := "projects/" + projectNumber + "/machineTypes/e2-medium"
+	network := "projects/" + projectNumber + "/networks/default"
+	recursive := r.URL.Query().Get("recursive") == "true"
+	writeText := func(text string) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("default/\n" + email + "/\n"))
+		_, _ = w.Write([]byte(text))
+	}
+	if recursive {
+		switch path {
+		case "":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"instance": map[string]any{
+					"id": instanceID, "name": "noctaxris-gcp-runtime", "hostname": hostname,
+					"zone": zone, "machine-type": machineType,
+				},
+				"project": map[string]any{"project-id": project, "numeric-project-id": projectNumber},
+			})
+			return
+		case "instance":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"id": instanceID, "name": "noctaxris-gcp-runtime", "hostname": hostname,
+				"zone": zone, "machine-type": machineType,
+				"attributes":         map[string]any{},
+				"network-interfaces": map[string]any{"0": map[string]any{"network": network, "ip": "10.128.0.2"}},
+				"service-accounts": map[string]any{
+					"default": map[string]any{
+						"aliases": []string{"default"},
+						"email":   email,
+						"scopes":  []string{"https://www.googleapis.com/auth/cloud-platform"},
+					},
+				},
+			})
+			return
+		case "project":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"project-id": project, "numeric-project-id": projectNumber, "attributes": map[string]any{},
+			})
+			return
+		case "instance/service-accounts":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"default": map[string]any{
+					"aliases": []string{"default"},
+					"email":   email,
+					"scopes":  []string{"https://www.googleapis.com/auth/cloud-platform"},
+				},
+				email: map[string]any{
+					"aliases": []string{"default"},
+					"email":   email,
+					"scopes":  []string{"https://www.googleapis.com/auth/cloud-platform"},
+				},
+			})
+			return
+		}
+	}
+	switch {
+	case path == "":
+		writeText("instance/\nproject/\n")
+	case path == "instance" || path == "instance/":
+		writeText("attributes/\nhostname\nid\nmachine-type\nname\nnetwork-interfaces/\nservice-accounts/\nzone\n")
+	case path == "project" || path == "project/":
+		writeText("attributes/\nnumeric-project-id\nproject-id\n")
+	case path == "project/project-id":
+		writeText(project)
+	case path == "project/numeric-project-id":
+		writeText(projectNumber)
+	case path == "project/attributes" || path == "project/attributes/":
+		writeText("")
+	case path == "instance/id":
+		writeText(instanceID)
+	case path == "instance/name":
+		writeText("noctaxris-gcp-runtime")
+	case path == "instance/hostname":
+		writeText(hostname)
+	case path == "instance/zone":
+		writeText(zone)
+	case path == "instance/machine-type":
+		writeText(machineType)
+	case path == "instance/attributes" || path == "instance/attributes/":
+		writeText("")
+	case path == "instance/network-interfaces" || path == "instance/network-interfaces/":
+		writeText("0/\n")
+	case path == "instance/network-interfaces/0" || path == "instance/network-interfaces/0/":
+		writeText("ip\nmac\nnetwork\n")
+	case path == "instance/network-interfaces/0/network":
+		writeText(network)
+	case path == "instance/network-interfaces/0/ip":
+		writeText("10.128.0.2")
+	case path == "instance/network-interfaces/0/mac":
+		writeText("42:01:0a:80:00:02")
+	case path == "instance/service-accounts" || path == "instance/service-accounts/":
+		writeText("default/\n" + email + "/\n")
 	case path == "instance/service-accounts/default" || path == "instance/service-accounts/default/" ||
 		path == "instance/service-accounts/"+email || path == "instance/service-accounts/"+email+"/":
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -358,10 +461,12 @@ func (s *Server) handleComputeMetadata(w http.ResponseWriter, r *http.Request) {
 			"email":   email,
 			"scopes":  []string{"https://www.googleapis.com/auth/cloud-platform"},
 		})
+	case path == "instance/service-accounts/default/scopes" || path == "instance/service-accounts/"+email+"/scopes":
+		writeText("https://www.googleapis.com/auth/cloud-platform\n")
 	case strings.HasSuffix(path, "/email"):
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(email))
+		writeText(email)
+	case path == "instance/service-accounts/default/identity" || path == "instance/service-accounts/"+email+"/identity":
+		s.handleComputeMetadataIdentity(w, r, project, projectNumber, email)
 	case strings.HasSuffix(path, "/token"):
 		if !metadataTokenMintAllowed(r) {
 			gcperrors.PermissionDenied(w, "metadata token mint requires link-local peer")
@@ -386,6 +491,72 @@ func (s *Server) handleComputeMetadata(w http.ResponseWriter, r *http.Request) {
 	default:
 		gcperrors.NotFound(w, "metadata path not found")
 	}
+}
+
+func (s *Server) handleComputeMetadataIdentity(w http.ResponseWriter, r *http.Request, project, projectNumber, email string) {
+	if !metadataTokenMintAllowed(r) {
+		gcperrors.PermissionDenied(w, "metadata identity mint requires link-local peer")
+		return
+	}
+	q := r.URL.Query()
+	audience := strings.TrimSpace(q.Get("audience"))
+	if audience == "" {
+		gcperrors.InvalidArgument(w, "audience query parameter is required")
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(q.Get("format")))
+	if format == "" {
+		format = "standard"
+	}
+	if format != "standard" && format != "full" {
+		gcperrors.InvalidArgument(w, "format must be standard or full")
+		return
+	}
+	subject := projectNumber
+	sa, ok, err := s.store.GetServiceAccount(email)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if ok && strings.TrimSpace(sa.UniqueID) != "" {
+		subject = strings.TrimSpace(sa.UniqueID)
+	}
+	var extra map[string]any
+	if format == "full" {
+		n, err := strconv.ParseInt(projectNumber, 10, 64)
+		if err != nil {
+			n = 0
+		}
+		compute := map[string]any{
+			"project_id":                  project,
+			"project_number":              n,
+			"zone":                        "us-central1-a",
+			"instance_id":                 strconv.FormatInt(n*1000+1, 10),
+			"instance_name":               "noctaxris-gcp-runtime",
+			"instance_creation_timestamp": int64(1700000000),
+			"instance_confidentiality":    0,
+		}
+		licenses := strings.TrimSpace(q.Get("licenses"))
+		if strings.EqualFold(licenses, "true") || licenses == "1" {
+			compute["license_id"] = []string{"1000204"}
+		}
+		extra = map[string]any{"compute_engine": compute}
+	}
+	token, err := jwtutil.SignServiceAccountIDToken(jwtutil.ServiceAccountIDTokenOptions{
+		Subject:      subject,
+		Email:        email,
+		Audience:     audience,
+		IncludeEmail: true,
+		ExtraGoogle:  extra,
+		Now:          time.Now().UTC(),
+	})
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/text; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(token))
 }
 
 // metadataTokenMintAllowed gates token mint to a link-local peer (GCE IMDS shape).

@@ -80,14 +80,30 @@ func TestPredefinedPubSubRolesNarrowGrants(t *testing.T) {
 	if !evalRole(t, "roles/pubsub.publisher", email, "pubsub.topics.publish", resource) {
 		t.Fatal("publisher should publish")
 	}
-	if evalRole(t, "roles/pubsub.publisher", email, "pubsub.subscriptions.consume", resource) {
-		t.Fatal("publisher must not consume")
+	for _, perm := range []string{
+		"pubsub.subscriptions.consume", "pubsub.topics.get", "pubsub.topics.list",
+	} {
+		if evalRole(t, "roles/pubsub.publisher", email, perm, resource) {
+			t.Fatalf("publisher must not grant %s", perm)
+		}
 	}
 	if !evalRole(t, "roles/pubsub.subscriber", email, "pubsub.subscriptions.consume", resource) {
 		t.Fatal("subscriber should consume")
 	}
-	if evalRole(t, "roles/pubsub.subscriber", email, "pubsub.topics.delete", resource) {
-		t.Fatal("subscriber must not delete topics")
+	if !evalRole(t, "roles/pubsub.subscriber", email, "pubsub.snapshots.seek", resource) {
+		t.Fatal("subscriber should seek snapshots")
+	}
+	if !evalRole(t, "roles/pubsub.subscriber", email, "pubsub.topics.attachSubscription", resource) {
+		t.Fatal("subscriber should attach subscriptions")
+	}
+	for _, perm := range []string{
+		"pubsub.topics.delete", "pubsub.topics.get", "pubsub.topics.list",
+		"pubsub.subscriptions.get", "pubsub.subscriptions.list",
+		"pubsub.snapshots.get", "pubsub.snapshots.list",
+	} {
+		if evalRole(t, "roles/pubsub.subscriber", email, perm, resource) {
+			t.Fatalf("subscriber must not grant %s", perm)
+		}
 	}
 	if !evalRole(t, "roles/pubsub.admin", email, "pubsub.topics.delete", resource) {
 		t.Fatal("admin should delete topics")

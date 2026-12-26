@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/cloudrun"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/cloudfunctions"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/cloudrun"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/cloudtasks"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/scheduler"
 )
@@ -437,8 +437,11 @@ func TestSchedulerOIDCAndNextRun(t *testing.T) {
 	if oidc["serviceAccountEmail"] != "sa@x" {
 		t.Fatalf("oidcToken should persist: %#v", ht)
 	}
-	if job["oidcTokenAudience"] != "https://example.com" {
-		t.Fatalf("audience=%v", job["oidcTokenAudience"])
+	if _, leaked := job["oidcTokenAudience"]; leaked {
+		t.Fatalf("nonstandard oidcTokenAudience must not serialize: %#v", job)
+	}
+	if oidc["audience"] != "https://example.com" {
+		t.Fatalf("oidc audience = %v", oidc["audience"])
 	}
 	if job["scheduleTime"] == nil || job["scheduleTime"] == "" {
 		t.Fatalf("expected scheduleTime next-run: %#v", job)
@@ -505,4 +508,3 @@ func TestCloudTasksRateLimitsRetryAppEngine(t *testing.T) {
 		t.Fatalf("missing appEngineHttpRequest: %#v", task)
 	}
 }
-

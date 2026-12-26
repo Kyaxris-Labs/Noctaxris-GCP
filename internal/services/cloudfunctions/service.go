@@ -464,9 +464,13 @@ func (s *Service) deleteFunction(w http.ResponseWriter, r *http.Request, p authn
 	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
-func (s *Service) getIamPolicy(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, id string) {
+func (s *Service) getIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, id string) {
 	if err := s.require(p, "cloudfunctions.functions.getIamPolicy", project); err != nil {
 		writeAuthzErr(w, err)
+		return
+	}
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
 	}
 	name := functionName(project, location, id)
@@ -516,10 +520,13 @@ func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.P
 		return
 	}
 	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, *req.Policy)
+	restlab.WriteStoredPolicy(w, s.Store, name)
 }
 
 func (s *Service) invoke(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, id string) {

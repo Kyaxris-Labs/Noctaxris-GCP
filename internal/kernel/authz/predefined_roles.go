@@ -392,21 +392,14 @@ func pubsubViewerGrants(permission string) bool {
 }
 
 func pubsubPublisherGrants(permission string) bool {
-	switch permission {
-	case "pubsub.topics.publish",
-		"pubsub.topics.get", "pubsub.topics.list":
-		return true
-	default:
-		return false
-	}
+	return permission == "pubsub.topics.publish"
 }
 
 func pubsubSubscriberGrants(permission string) bool {
 	switch permission {
-	case "pubsub.subscriptions.consume",
-		"pubsub.subscriptions.get", "pubsub.subscriptions.list",
-		"pubsub.snapshots.get", "pubsub.snapshots.list",
-		"pubsub.topics.get", "pubsub.topics.list":
+	case "pubsub.snapshots.seek",
+		"pubsub.subscriptions.consume",
+		"pubsub.topics.attachSubscription":
 		return true
 	default:
 		return false

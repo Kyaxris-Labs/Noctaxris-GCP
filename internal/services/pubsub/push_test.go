@@ -224,7 +224,7 @@ func TestDeliverPushBacklogOnRepoint(t *testing.T) {
 	topic := "projects/" + project + "/topics/backlog-topic"
 	sub := "projects/" + project + "/subscriptions/backlog-sub"
 	blocked := "https://example.com/partner-ingest"
-	catcher := "http://127.0.0.1:4588/_noctaxris-gcp/http-catcher/outflow-backlog"
+	catcher := "http://127.0.0.1:4588/_noctaxris-gcp/http-catcher/delivery-backlog"
 
 	if _, created, err := st.CreateTopic(topic, project); err != nil || !created {
 		t.Fatalf("topic: created=%v err=%v", created, err)
@@ -234,7 +234,7 @@ func TestDeliverPushBacklogOnRepoint(t *testing.T) {
 	}
 
 	svc := &Service{Store: st}
-	_, copies, err := st.PublishFanout(topic, []byte("backlog-body"), map[string]string{"sample_ref": "MLB-FLAG-0001"})
+	_, copies, err := st.PublishFanout(topic, []byte("backlog-body"), map[string]string{"request_ref": "REQ-0001"})
 	if err != nil || len(copies) != 1 {
 		t.Fatalf("fanout: copies=%d err=%v", len(copies), err)
 	}

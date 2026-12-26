@@ -526,11 +526,7 @@ func mintHTTPDispatchAuth(tokens labtoken.TokenStore, httpJSON, email, targetURL
 		if aud == "" {
 			aud = strings.TrimSpace(targetURL)
 		}
-		tok, err := jwtutil.SignLabOIDCRS256(map[string]any{
-			"aud":   aud,
-			"email": email,
-			"sub":   email,
-		})
+		tok, err := jwtutil.SignServiceAccountOIDC(email, aud, time.Now().UTC())
 		if err != nil {
 			return ""
 		}

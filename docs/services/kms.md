@@ -4,7 +4,7 @@ Lab-complete Cloud KMS v1 REST for symmetric encrypt/decrypt and SOFTWARE RSA si
 
 ## Status
 
-**lab** — key rings; crypto keys (`ENCRYPT_DECRYPT`, `ASYMMETRIC_SIGN` with `RSA_SIGN_PSS_2048_SHA256`); version list/get; encrypt/decrypt (AES-GCM with optional `additionalAuthenticatedData`); asymmetricSign + GetPublicKey; UpdateCryptoKey (labels); destroy/restore version; cryptoKey getIamPolicy/setIamPolicy.
+**lab** - key rings; crypto keys (`ENCRYPT_DECRYPT`, `ASYMMETRIC_SIGN` with `RSA_SIGN_PSS_2048_SHA256`); version list/get; encrypt/decrypt (AES-GCM with optional `additionalAuthenticatedData`); asymmetricSign + GetPublicKey; UpdateCryptoKey (labels); destroy/restore version; keyRing and cryptoKey getIamPolicy/setIamPolicy/testIamPermissions with keyRing inheritance.
 
 ## Location
 
@@ -14,18 +14,21 @@ Lab default location is **`global`**. `us-central1` also works as a location str
 
 REST on the shared listener (`http://127.0.0.1:4588`).
 
-Colon method suffixes (`:encrypt`, `:decrypt`, `:destroy`, `:restore`, `:asymmetricSign`, `:getIamPolicy`, `:setIamPolicy`) are parsed from the trailing path segment because ServeMux wildcards cannot embed `:` inside a segment.
+Colon method suffixes (`:encrypt`, `:decrypt`, `:destroy`, `:restore`, `:asymmetricSign`, `:getIamPolicy`, `:setIamPolicy`, `:testIamPermissions`) are parsed from the trailing path segment because ServeMux wildcards cannot embed `:` inside a segment.
 
 | Method | Path |
 |--------|------|
 | `POST` | `/v1/projects/{p}/locations/{loc}/keyRings?keyRingId=` |
 | `GET` | `/v1/projects/{p}/locations/{loc}/keyRings` |
 | `GET` | `/v1/projects/{p}/locations/{loc}/keyRings/{ring}` |
+| `GET` | `/v1/projects/{p}/locations/{loc}/keyRings/{ring}:getIamPolicy` (POST also accepted for lab compatibility) |
+| `POST` | `.../keyRings/{ring}:setIamPolicy` / `:testIamPermissions` |
 | `POST` | `/v1/projects/{p}/locations/{loc}/keyRings/{ring}/cryptoKeys?cryptoKeyId=` |
 | `GET` | `/v1/projects/{p}/locations/{loc}/keyRings/{ring}/cryptoKeys` |
 | `GET` | `/v1/projects/{p}/locations/{loc}/keyRings/{ring}/cryptoKeys/{key}` |
 | `PATCH` | `.../cryptoKeys/{key}?updateMask=labels` |
-| `POST` | `.../cryptoKeys/{key}:getIamPolicy` / `:setIamPolicy` |
+| `GET`/`POST` | `.../cryptoKeys/{key}:getIamPolicy` |
+| `POST` | `.../cryptoKeys/{key}:setIamPolicy` / `:testIamPermissions` |
 | `GET` | `.../cryptoKeys/{key}/cryptoKeyVersions` |
 | `GET` | `.../cryptoKeyVersions/{n}` |
 | `GET` | `.../cryptoKeyVersions/{n}/publicKey` |
@@ -58,24 +61,27 @@ Create with:
 
 ### UpdateCryptoKey / IAM
 
-`PATCH` updates `labels` when `updateMask` is empty or contains `labels`. Per-cryptoKey IAM uses the shared `iam_policies` table keyed by the cryptoKey resource name. REST `:setIamPolicy` requires a top-level `policy` object; a body without `policy` returns HTTP 400 and leaves the stored policy unchanged.
+`PATCH` updates `labels` when `updateMask` is empty or contains `labels`.
+
+Cloud KMS IAM policies use the shared `iam_policies` table keyed by the key ring or cryptoKey resource name. `getIamPolicy` returns the stored policy or an empty binding policy; key rings and crypto keys support `:getIamPolicy`, `:setIamPolicy`, and `:testIamPermissions`. Real KMS uses `GET` for `getIamPolicy`; the emulator accepts GET and POST for compatibility. `:setIamPolicy` requires a top-level `policy` object; a body without `policy` returns HTTP 400 and leaves the stored policy unchanged. `:testIamPermissions` checks the requested permissions against the resource, its parent key ring (for keys/versions), and the project hierarchy, returning only granted permissions; a missing key ring or key returns an empty permission set, matching the KMS API rather than `NOT_FOUND`. Key ring IAM policies are inherited by all keys in the ring.
 
 Destroying a version sets state `DESTROYED`. Later crypto ops return `FAILED_PRECONDITION`. Lab `:restore` returns the version to `ENABLED`.
 
+`:decrypt` responses include `plaintext` and `plaintextCrc32c` (not the encrypt-only `verifiedPlaintextCrc32c` / `verifiedAdditionalAuthenticatedDataCrc32c` fields). `cryptoKeys.list` includes each key's `primary` version, matching `cryptoKeys.get`.
+
 ## Authz
 
-Checked on `projects/{project}`:
+Cloud KMS resources follow the Cloud KMS IAM hierarchy: cryptoKey/cryptoKeyVersion → keyRing → project → CRM folder/organization. Authorization evaluates the resource and its parent key ring and project; project bindings still inherit downward, and a key ring binding applies to every key in the ring.
 
-- `cloudkms.keyRings.create|get|list`
-- `cloudkms.cryptoKeys.create|list|update|getIamPolicy|setIamPolicy`
-- `cloudkms.cryptoKeyVersions.get|list|useToSign|viewPublicKey|destroy|restore`
+- Key ring create is authorized on the project; key ring get/list/IAM use the key ring resource (project bindings inherit).
+- Crypto key create/list are authorized on the parent key ring; get/update/encrypt/decrypt/sign/publicKey/IAM use the crypto key or its parent key ring/project.
+- Crypto key version get/list/useToSign/viewPublicKey/destroy/restore use the key/version chain.
 
-`cryptoKeys.get`, `:encrypt`, and `:decrypt` use `EvaluateAny` on the crypto key resource and the project, so a key IAM binding (for example `cloudkms.cryptoKeyVersions.useToDecrypt`) is enough. List and create stay project-scoped. `setIamPolicy` stays authorized on the project. `POST /_noctaxris-gcp/lab/iamBindingAllowlist` can still limit new members on the crypto key resource `projects/{project}/locations/{location}/keyRings/{ring}/cryptoKeys/{key}`. Existing members can be written again. The root principal skips that limit.
+Permissions: `cloudkms.keyRings.create|get|list|getIamPolicy|setIamPolicy`, `cloudkms.cryptoKeys.create|get|list|update|getIamPolicy|setIamPolicy`, `cloudkms.cryptoKeyVersions.get|list|useToEncrypt|useToDecrypt|useToSign|viewPublicKey|destroy|restore`. `testIamPermissions` evaluates requested permissions on the resource hierarchy; `:getIamPolicy`/`:setIamPolicy` require `cloudkms.cryptoKeys.getIamPolicy`/`setIamPolicy` or `cloudkms.keyRings.getIamPolicy`/`setIamPolicy`.
 
-Predefined roles: `roles/cloudkms.viewer` is get/list only;
-`roles/cloudkms.admin` manages keys without encrypt/decrypt/sign;
-`roles/cloudkms.cryptoKeyEncrypterDecrypter` (and encrypter/decrypter) grant
-the matching crypto ops.
+`POST /_noctaxris-gcp/lab/iamBindingAllowlist` can still limit new members on the crypto key resource `projects/{project}/locations/{location}/keyRings/{ring}/cryptoKeys/{key}`. Existing members can be written again. The root principal skips that limit.
+
+Predefined roles follow the documented permission sets: `roles/cloudkms.viewer` grants key ring/key/version get+list and key/keyRing `getIamPolicy` (no `setIamPolicy`, no crypto ops); `roles/cloudkms.admin` manages key rings, keys, versions, and IAM without crypto operations; `roles/cloudkms.cryptoKeyEncrypterDecrypter`, `cryptoKeyEncrypter`, `cryptoKeyDecrypter`, `cryptoOperator`, `signer`, `signerVerifier`, and `publicKeyViewer` grant only their matching crypto permissions (for example `cryptoKeyDecrypter` does not grant `cloudkms.cryptoKeys.get`).
 
 When `NOCTAXRIS_GCP_VPCSC_ENFORCE` is on, `:decrypt` also checks VPC Service
 Controls for `cloudkms.googleapis.com`. The caller project is the SA email

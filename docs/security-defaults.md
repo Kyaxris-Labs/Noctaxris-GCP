@@ -18,6 +18,17 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
 - Default Compose starts `noctaxris-gcp-engine` and sets Docker host + TLS certs
   plus `NOCTAXRIS_GCP_NESTED_ENGINE_FAIL_CLOSED=1` and
   `NOCTAXRIS_GCP_NESTED_INVOKE_FAIL_CLOSED=1`.
+- Cloud Build steps run on a private per-build nested Docker network with a
+  metadata shim reachable at `metadata.google.internal` and `metadata` (port 80,
+  `Metadata-Flavor: Google`) serving the build service-account access token,
+  email, scopes, project-id endpoints, and OIDC `/identity` (only for an
+  explicit build service account holding `iam.serviceAccounts.getOpenIdToken`;
+  default service accounts are denied). Missing `Metadata-Flavor` or a request
+  with `X-Forwarded-For` returns HTTP 403. The shim has no host port and is
+  removed with the network.
+  `CLOUDSDK_AUTH_ACCESS_TOKEN`, endpoint overrides, and `STORAGE_EMULATOR_HOST`
+  on step containers are documented emulator compatibility shims, not GCP
+  behavior.
 - Never mount host `/var/run/docker.sock` on the API service. Runtime rejects
   `unix://`, `npipe://`, and any host string containing `docker.sock`.
 - Engine is digest-pinned `docker:29-dind` as restricted DinD (`privileged: false` +
@@ -60,8 +71,10 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   SA JWT bearer grant at `POST /token` / `POST /oauth2/token`, IAM Credentials
   `generateAccessToken`, STS exchange, metadata token mint, Cloud Build nested
   step identity, or interservice dispatch via `labtoken.Mint` for
-  Scheduler/Tasks/Eventarc). CreateKey returns RSA PEM credentials and does not
-  register the PEM as a Bearer.
+  Scheduler/Tasks/Eventarc). IAM Credentials `generateIdToken` and metadata
+  `/identity` mint RS256 OIDC ID tokens signed with the lab OIDC key; they are
+  not stored in `access_tokens`. CreateKey returns RSA PEM credentials and does
+  not register the PEM as a Bearer.
 - Verified Identity Toolkit id tokens (process HS256) are accepted as
   `Authorization: Bearer` when the string is not the root token and is not in
   `access_tokens`. Principal email is `user:{uid}` for every Toolkit localId
@@ -97,6 +110,10 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
     is recorded in-process and never dialed. Dump returns `{"deliveries":[{"body":"…","authorization":"Bearer …"}]}`. Manual `POST` deliveries record the request's `Authorization` header; `authorization` is omitted when none is supplied
   - STS `POST /v1/token` (WIF subject_token exchange)
   - SA OAuth JWT bearer grant `POST /token` and `POST /oauth2/token`
+  - Docker Registry token endpoint `GET /v2/token` (middleware Bearer skipped;
+    the handler still requires a valid Basic or Bearer credential)
+  - Secure Token refresh `POST /securetoken.googleapis.com/v1/token`
+    (`grant_type=refresh_token` with a lab refresh token)
   - OIDC lab discovery/JWKS `GET /_noctaxris-gcp/oidc-lab/.well-known/...` and its
     strip alias `/_lab/oidc-lab/.well-known/...` (no mint route)
   - Identity Toolkit client routes `/identitytoolkit.googleapis.com/v1/accounts*`
@@ -116,9 +133,15 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
     `Authorization` / `Proxy-Authorization` are stripped before proxy;
     see [services/cloud-run.md](services/cloud-run.md)
   - GCE metadata theatre `GET /computeMetadata/v1…` (`Metadata-Flavor: Google`
-    required). Email/account listing is public on the shared listener.
-    `.../token` mints a lab Bearer for `runtime@{project}.iam.gserviceaccount.com`
-    only when the TCP peer is link-local; Host alone is not enough
+    required; missing header or `X-Forwarded-For` returns HTTP 403).
+    Project id/numeric endpoint, service-account listing/email/scopes, and
+    service-account profiles are public on the shared listener.
+    `.../token` mints a lab Bearer and `.../identity?audience=...&format=standard|full`
+    mints a lab-key-signed RS256 OIDC ID token for
+    `runtime@{project}.iam.gserviceaccount.com`; both require the TCP peer to be
+    link-local (Host alone is not enough). Compute Engine identity needs no IAM
+    permission; the Cloud Build per-build shim gates `/identity` on the build
+    service account's `iam.serviceAccounts.getOpenIdToken` permission.
 - Lab HTTP catcher deliveries are recorded in-process (Pub/Sub push, Eventarc,
   Scheduler, Cloud Tasks short-circuit, or public POST accept). The catcher GET
   stays unauthenticated and can contain a minted bearer or a manual POST
@@ -183,7 +206,7 @@ The pair shipped in `docker/.env.example` is refused when listen is non-loopback
   not mint an access token.
 - Non-root evaluation uses role bindings. `roles/owner` grants all permissions.
   `roles/editor` grants mutators except `*.setIamPolicy`, service-account
-  token/signing impersonation (`getAccessToken`, `actAs`, `signBlob`, …),
+  token/signing impersonation (`getAccessToken`, `getOpenIdToken`, `actAs`, `signBlob`, …),
   `secretmanager.versions.access`, and KMS crypto ops (`useToEncrypt` /
   `useToDecrypt` / `useToSign` / `viewPublicKey`).
   `roles/viewer` is read-only metadata (suffix `.get` / `.list` / `.getIamPolicy`
@@ -191,8 +214,11 @@ The pair shipped in `docker/.env.example` is refused when listen is non-loopback
   Viewer and editor do **not** grant `secretmanager.versions.access` (needs
   `roles/secretmanager.secretAccessor` or owner).
 - Impersonation is TokenCreator-only among the marketed IAM admin roles:
-  `roles/iam.serviceAccountTokenCreator` grants `getAccessToken` / `actAs` /
-  `signBlob` / `signJwt` / related mint methods.
+  `roles/iam.serviceAccountTokenCreator` grants `getAccessToken` /
+  `getOpenIdToken` / `actAs` / `signBlob` / `signJwt` / related mint methods.
+  `roles/iam.serviceAccountOpenIdTokenCreator` grants only `getOpenIdToken`;
+  `roles/iam.workloadIdentityUser` grants `getAccessToken` and
+  `getOpenIdToken`.
   `roles/iam.serviceAccountAdmin` manages service accounts and keys only (no
   TokenCreator permissions).
   `roles/iam.securityAdmin` covers IAM policy and custom-role admin plus
@@ -211,7 +237,32 @@ The pair shipped in `docker/.env.example` is refused when listen is non-loopback
   Datastore/Firestore, App Engine, Armor, Asset, SCC, Vertex, BinAuth policy
   update, and related). See [serviceusage.md](services/serviceusage.md) and
   [access-context-manager.md](services/access-context-manager.md).
-- `testIamPermissions` returns only granted permissions.
+- `testIamPermissions` returns only granted permissions on the queried
+  resource's hierarchy: CRM project/folder/organization ancestry, or the
+  resource itself plus parent project (and KMS parent key ring). Project-level
+  `testIamPermissions` does not reveal grants bound only on a secret, KMS key,
+  key ring, or service account; query that resource. Cloud KMS
+  `testIamPermissions` returns an empty set for a missing resource.
+- Authn returns distinct 401 envelopes for missing credentials (empty message)
+  and invalid/expired/malformed tokens (Google invalid authentication
+  credentials message); gRPC maps both to `UNAUTHENTICATED`. Unknown JSON REST
+  paths return JSON `NOT_FOUND`/`INVALID_ARGUMENT` envelopes instead of text
+  404/405 pages. Docker Registry V2 401s carry a Bearer challenge with request
+  host realm `/v2/token`, service, and repository scope.
+- Credentials-bearing calls accept `access_token` as a query parameter when no
+  `Authorization` header is sent; the `Bearer` scheme is matched
+  case-insensitively. `Authorization: Bearer` remains preferred.
+- IAM policy writes across services enforce optimistic concurrency: a
+  non-empty `etag` on `setIamPolicy` must match the stored policy or the write
+  returns HTTP 409 `ABORTED` (`There were concurrent policy changes...`), and
+  successful writes rotate the etag and return the stored policy. Empty
+  bindings serialize as `[]`; IAM read methods reject malformed optional JSON
+  bodies.
+- Cloud KMS authorization inherits bindings from parent key ring and project;
+  key/version operations and `getIamPolicy`/`setIamPolicy`/`testIamPermissions`
+  evaluate the resource hierarchy. Predefined crypto roles grant only their
+  documented permissions (`cryptoKeyDecrypter` does not grant
+  `cloudkms.cryptoKeys.get`).
 
 ## Outbound HTTP (SSRF fail-closed)
 

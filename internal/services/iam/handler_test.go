@@ -188,7 +188,6 @@ func TestGenerateAccessTokenViewerDenied(t *testing.T) {
 	target := seedServiceAccount(t, h.store, project, "imp-target")
 
 	if err := h.store.PutIAMPolicyJSON(projectRes, authz.Policy{
-		Etag: "v1",
 		Bindings: []authz.Binding{{
 			Role:    "roles/viewer",
 			Members: []string{"serviceAccount:" + viewer},
@@ -396,7 +395,6 @@ func TestCustomRolesCRUD(t *testing.T) {
 	// Bind custom role and evaluate least-privilege via Authz wired to store Roles.
 	email := seedServiceAccount(t, h.store, project, "custom-user")
 	if err := h.store.PutIAMPolicyJSON("projects/"+project, authz.Policy{
-		Etag: "c1",
 		Bindings: []authz.Binding{{
 			Role:    "projects/" + project + "/roles/bucketLister",
 			Members: []string{"serviceAccount:" + email},
@@ -530,7 +528,6 @@ func TestCustomRoleUndeleteAuthzDenied(t *testing.T) {
 
 	viewer := seedServiceAccount(t, h.store, project, "role-undelete-viewer")
 	if err := h.store.PutIAMPolicyJSON("projects/"+project, authz.Policy{
-		Etag: "v1",
 		Bindings: []authz.Binding{{
 			Role:    "roles/viewer",
 			Members: []string{"serviceAccount:" + viewer},
@@ -568,7 +565,6 @@ func TestCustomRoleUndeleteAuthzAllowed(t *testing.T) {
 
 	owner := seedServiceAccount(t, h.store, project, "role-undelete-owner")
 	if err := h.store.PutIAMPolicyJSON("projects/"+project, authz.Policy{
-		Etag: "o1",
 		Bindings: []authz.Binding{{
 			Role:    "roles/owner",
 			Members: []string{"serviceAccount:" + owner},
@@ -610,7 +606,6 @@ func TestCustomRolesAuthzDenied(t *testing.T) {
 	const project = "noctaxris-gcp-local"
 	viewer := seedServiceAccount(t, h.store, project, "role-viewer")
 	if err := h.store.PutIAMPolicyJSON("projects/"+project, authz.Policy{
-		Etag: "v1",
 		Bindings: []authz.Binding{{
 			Role:    "roles/viewer",
 			Members: []string{"serviceAccount:" + viewer},

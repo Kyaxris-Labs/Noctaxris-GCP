@@ -118,7 +118,7 @@ func TestComputeMetadataRequiresFlavor(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/computeMetadata/v1/instance/service-accounts/default/email", nil)
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
+	if rec.Code != http.StatusForbidden {
 		t.Fatalf("missing flavor status=%d", rec.Code)
 	}
 	req = httptest.NewRequest(http.MethodGet, "/computeMetadata/v1/instance/service-accounts/default/email", nil)

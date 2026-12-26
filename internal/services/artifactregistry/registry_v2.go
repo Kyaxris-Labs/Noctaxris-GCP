@@ -2,12 +2,16 @@ package artifactregistry
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/config"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
@@ -64,6 +68,7 @@ func (s *Service) mountRegistryV2(mux *http.ServeMux, principalFrom principalFun
 	s.uploadsMu.Unlock()
 
 	mux.HandleFunc("GET /v2", s.wrapRegistry(principalFrom, s.registryV2Ping))
+	mux.HandleFunc("GET /v2/token", s.wrapRegistryToken(principalFrom))
 	mux.HandleFunc("GET /v2/{name...}", s.wrapRegistry(principalFrom, s.registryV2Get))
 	mux.HandleFunc("POST /v2/{name...}", s.wrapRegistry(principalFrom, s.registryV2Post))
 	mux.HandleFunc("PUT /v2/{name...}", s.wrapRegistry(principalFrom, s.registryV2Put))
@@ -74,18 +79,52 @@ func (s *Service) wrapRegistry(principalFrom principalFunc, h handlerFunc) http.
 		w.Header().Set(registryVersionHeader, registryAPIVersion)
 		p, ok := principalFrom(r)
 		if !ok {
-			writeRegistryUnauthorized(w)
+			WriteRegistryUnauthorized(w, r)
 			return
 		}
 		h(w, r, p)
 	}
 }
 
-func (s *Service) registryV2Ping(w http.ResponseWriter, r *http.Request, p authn.Principal) {
-	if err := s.requireRegistry(p, "", false); err != nil {
-		writeRegistryAuthz(w, err)
-		return
+func (s *Service) wrapRegistryToken(principalFrom principalFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(registryVersionHeader, registryAPIVersion)
+		if _, ok := principalFrom(r); !ok {
+			WriteRegistryUnauthorized(w, r)
+			return
+		}
+		raw := extractRegistryCredential(r)
+		if raw == "" {
+			WriteRegistryUnauthorized(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"token":        raw,
+			"access_token": raw,
+			"expires_in":   300,
+			"issued_at":    time.Now().UTC().Format(time.RFC3339),
+		})
 	}
+}
+
+func extractRegistryCredential(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	}
+	if strings.HasPrefix(auth, "Basic ") {
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(auth, "Basic ")))
+		if err == nil {
+			_, pass, ok := strings.Cut(string(decoded), ":")
+			if ok {
+				return strings.TrimSpace(pass)
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Service) registryV2Ping(w http.ResponseWriter, r *http.Request, p authn.Principal) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
@@ -115,13 +154,13 @@ func (s *Service) registryV2Read(w http.ResponseWriter, r *http.Request, p authn
 	case "manifest":
 		s.registryGetManifest(w, p, op.name, op.id, head)
 	case "tags-list":
-		s.registryListTags(w, p, op.name)
+		s.registryListTags(w, r, p, op.name)
 	default:
 		writeRegistryError(w, http.StatusNotFound, "UNSUPPORTED", "unknown registry method")
 	}
 }
 
-func (s *Service) registryListTags(w http.ResponseWriter, p authn.Principal, name string) {
+func (s *Service) registryListTags(w http.ResponseWriter, r *http.Request, p authn.Principal, name string) {
 	if err := s.requireRegistry(p, name, false); err != nil {
 		writeRegistryAuthz(w, err)
 		return
@@ -130,6 +169,34 @@ func (s *Service) registryListTags(w http.ResponseWriter, p authn.Principal, nam
 	if err != nil {
 		writeRegistryError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
 		return
+	}
+	if len(tags) == 0 {
+		writeRegistryError(w, http.StatusNotFound, "NAME_UNKNOWN", "repository name not known to registry")
+		return
+	}
+	q := r.URL.Query()
+	last := strings.TrimSpace(q.Get("last"))
+	if last != "" {
+		filtered := make([]string, 0, len(tags))
+		for _, tag := range tags {
+			if tag > last {
+				filtered = append(filtered, tag)
+			}
+		}
+		tags = filtered
+	}
+	if rawN := strings.TrimSpace(q.Get("n")); rawN != "" {
+		n, perr := strconv.Atoi(rawN)
+		if perr != nil || n < 0 {
+			writeRegistryError(w, http.StatusBadRequest, "PAGINATION_NUMBER_INVALID", "invalid n parameter")
+			return
+		}
+		if n > 0 && len(tags) > n {
+			lastTag := tags[n-1]
+			tags = tags[:n]
+			link := fmt.Sprintf(`</v2/%s/tags/list?n=%d&last=%s>; rel="next"`, name, n, url.QueryEscape(lastTag))
+			w.Header().Set("Link", link)
+		}
 	}
 	if tags == nil {
 		tags = []string{}
@@ -483,13 +550,42 @@ func validDigest(d string) bool {
 	return true
 }
 
-func writeRegistryUnauthorized(w http.ResponseWriter) {
+// WriteRegistryUnauthorized writes a Docker Registry HTTP API V2 Bearer challenge.
+func WriteRegistryUnauthorized(w http.ResponseWriter, r *http.Request) {
+	host := "127.0.0.1:4588"
+	scheme := "http"
+	if r != nil {
+		if strings.TrimSpace(r.Host) != "" {
+			host = strings.TrimSpace(r.Host)
+		}
+		if r.TLS != nil {
+			scheme = "https"
+		}
+	}
+	realm := scheme + "://" + host + "/v2/token"
+	scope := "registry:catalog:*"
+	if r != nil {
+		path := strings.Trim(r.URL.Path, "/")
+		if strings.HasPrefix(path, "v2/") {
+			rest := strings.TrimPrefix(path, "v2/")
+			for _, marker := range []string{"/tags/list", "/manifests/", "/blobs/"} {
+				if i := strings.Index(rest, marker); i > 0 {
+					scope = "repository:" + rest[:i] + ":pull"
+					break
+				}
+			}
+		}
+	}
 	w.Header().Set(registryVersionHeader, registryAPIVersion)
-	w.Header().Set("WWW-Authenticate", "Bearer")
+	w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s",service="%s",scope="%s"`, realm, host, scope))
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusUnauthorized)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"errors": []map[string]string{{"code": "UNAUTHORIZED", "message": "authentication required"}},
+		"errors": []map[string]any{{
+			"code":    "UNAUTHORIZED",
+			"message": "authentication required",
+			"detail":  []map[string]string{{"Type": "repository", "Name": scope, "Action": "pull"}},
+		}},
 	})
 }
 

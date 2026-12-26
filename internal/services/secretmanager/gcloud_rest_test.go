@@ -12,7 +12,7 @@ import (
 
 func TestGcloudSecretSlashNamespaceAndGETIamPolicy(t *testing.T) {
 	mux, project := setupSecretManager(t)
-	secretID := "railmount/release"
+	secretID := "team/release"
 	createURL := "/v1/projects/" + project + "/secrets?secretId=" + url.QueryEscape(secretID)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, createURL, bytes.NewReader([]byte(`{"replication":{"automatic":{}}}`))))
@@ -20,7 +20,7 @@ func TestGcloudSecretSlashNamespaceAndGETIamPolicy(t *testing.T) {
 		t.Fatalf("create: %d %s", rec.Code, rec.Body.String())
 	}
 
-	payload := base64.StdEncoding.EncodeToString([]byte(`{"release_ref":"flag"}`))
+	payload := base64.StdEncoding.EncodeToString([]byte(`{"service":"billing"}`))
 	addURL := "/v1/projects/" + project + "/secrets/" + secretID + ":addVersion"
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, addURL, bytes.NewReader([]byte(`{"payload":{"data":"`+payload+`"}}`))))

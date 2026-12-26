@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -121,8 +123,14 @@ func (s *Service) createJob(w http.ResponseWriter, r *http.Request, p authn.Prin
 		return
 	}
 	jobID := r.URL.Query().Get("jobId")
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			gcperrors.InvalidArgument(w, "invalid JSON body")
+			return
+		}
+	}
 	if body == nil {
 		body = map[string]any{}
 	}
@@ -139,6 +147,10 @@ func (s *Service) createJob(w http.ResponseWriter, r *http.Request, p authn.Prin
 		return
 	}
 	job := parseJobBody(project, location, jobID, body)
+	if err := validateSchedulerJob(job); err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
 	if !rejectBothHTTPAuthTokens(w, job.HTTPTargetJSON) {
 		return
 	}
@@ -182,9 +194,13 @@ func (s *Service) createJob(w http.ResponseWriter, r *http.Request, p authn.Prin
 func (s *Service) getJob(w http.ResponseWriter, r *http.Request, p authn.Principal) {
 	project := r.PathValue("project")
 	location := r.PathValue("location")
-	id, _ := splitAction(r.PathValue("job"))
+	id, action := splitAction(r.PathValue("job"))
 	if err := s.require(p, "cloudscheduler.jobs.get", project); err != nil {
 		writeAuthzErr(w, err)
+		return
+	}
+	if action != "" {
+		gcperrors.WriteREST(w, http.StatusMethodNotAllowed, gcperrors.StatusInvalidArgument, "Method not allowed.")
 		return
 	}
 	name := jobName(project, location, id)
@@ -207,6 +223,11 @@ func (s *Service) listJobs(w http.ResponseWriter, r *http.Request, p authn.Princ
 		writeAuthzErr(w, err)
 		return
 	}
+	offset, limit, perr := parseSchedulerListPage(r)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	list, err := s.Store.ListSchedulerJobs(project, location)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -216,7 +237,45 @@ func (s *Service) listJobs(w http.ResponseWriter, r *http.Request, p authn.Princ
 	for _, job := range list {
 		items = append(items, toJobJSON(job))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"jobs": items})
+	if offset >= len(items) {
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": []map[string]any{}})
+		return
+	}
+	end := offset + limit
+	if end > len(items) {
+		end = len(items)
+	}
+	out := map[string]any{"jobs": items[offset:end]}
+	if end < len(items) {
+		out["nextPageToken"] = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func parseSchedulerListPage(r *http.Request) (offset, limit int, err error) {
+	limit = 100
+	q := r.URL.Query()
+	if raw := strings.TrimSpace(q.Get("pageSize")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 0 || n > 500 {
+			return 0, 0, fmt.Errorf("Invalid value for pageSize")
+		}
+		if n > 0 {
+			limit = n
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("pageToken")); raw != "" {
+		decoded, derr := base64.RawURLEncoding.DecodeString(raw)
+		if derr != nil {
+			return 0, 0, fmt.Errorf("Invalid value for pageToken")
+		}
+		n, aerr := strconv.Atoi(string(decoded))
+		if aerr != nil || n < 0 {
+			return 0, 0, fmt.Errorf("Invalid value for pageToken")
+		}
+		offset = n
+	}
+	return offset, limit, nil
 }
 
 func (s *Service) patchJob(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -237,12 +296,66 @@ func (s *Service) patchJob(w http.ResponseWriter, r *http.Request, p authn.Princ
 		gcperrors.NotFound(w, "Job not found")
 		return
 	}
+	rawBody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		if err := json.Unmarshal(rawBody, &body); err != nil {
+			gcperrors.InvalidArgument(w, "invalid JSON body")
+			return
+		}
+	}
 	if body == nil {
 		body = map[string]any{}
 	}
-	updated := parseJobBody(project, location, id, body)
+	updateMask := strings.TrimSpace(r.URL.Query().Get("updateMask"))
+	if updateMask == "" {
+		if m, ok := body["updateMask"].(string); ok {
+			updateMask = strings.TrimSpace(m)
+		}
+	}
+	var maskParts []string
+	if updateMask != "" {
+		for _, part := range strings.Split(updateMask, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if !validSchedulerUpdateMaskField(part) {
+				gcperrors.InvalidArgument(w, "invalid updateMask field: "+part)
+				return
+			}
+			maskParts = append(maskParts, part)
+		}
+	}
+	maskAllows := func(field string) bool {
+		if len(maskParts) == 0 {
+			return true
+		}
+		for _, part := range maskParts {
+			if part == field || strings.HasPrefix(part, field+".") {
+				return true
+			}
+		}
+		return false
+	}
+	updated := existing
+	if schedule, ok := body["schedule"].(string); ok && maskAllows("schedule") {
+		updated.Schedule = schedule
+	}
+	if tz, ok := body["timeZone"].(string); ok && maskAllows("timeZone") {
+		updated.TimeZone = tz
+	}
+	if state, ok := body["state"].(string); ok && maskAllows("state") {
+		updated.State = state
+	}
+	if ht, ok := body["httpTarget"].(map[string]any); ok && maskAllows("httpTarget") {
+		updated.HTTPTargetJSON = mergeSchedulerHTTPTarget(existing.HTTPTargetJSON, ht, maskParts)
+		updated.OIDCAudience = store.SchedulerOIDCAudience(updated.HTTPTargetJSON)
+	}
+	if pt, ok := body["pubsubTarget"].(map[string]any); ok && maskAllows("pubsubTarget") {
+		raw, _ := json.Marshal(pt)
+		updated.PubsubTargetJSON = string(raw)
+	}
 	if !rejectBothHTTPAuthTokens(w, updated.HTTPTargetJSON) {
 		return
 	}
@@ -257,7 +370,6 @@ func (s *Service) patchJob(w http.ResponseWriter, r *http.Request, p authn.Princ
 	}
 	if updated.HTTPTargetJSON == "" {
 		updated.HTTPTargetJSON = existing.HTTPTargetJSON
-		updated.OIDCAudience = existing.OIDCAudience
 	}
 	if updated.PubsubTargetJSON == "" {
 		updated.PubsubTargetJSON = existing.PubsubTargetJSON
@@ -267,6 +379,10 @@ func (s *Service) patchJob(w http.ResponseWriter, r *http.Request, p authn.Princ
 	}
 	updated.LastAttemptTime = existing.LastAttemptTime
 	updated.CreatedAt = existing.CreatedAt
+	if err := validateSchedulerJob(updated); err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
 	updated.NextRunTime = store.NextCronRunRFC3339(updated.Schedule, updated.TimeZone, time.Now().UTC())
 	if updated.HTTPTargetJSON != "" {
 		var ht struct {
@@ -294,6 +410,45 @@ func (s *Service) patchJob(w http.ResponseWriter, r *http.Request, p authn.Princ
 	s.registerTicker(name)
 	out, _, _ := s.Store.GetSchedulerJob(name)
 	writeJSON(w, http.StatusOK, toJobJSON(out))
+}
+
+func mergeSchedulerHTTPTarget(existing string, incoming map[string]any, maskParts []string) string {
+	if len(maskParts) == 0 {
+		raw, _ := json.Marshal(incoming)
+		return string(raw)
+	}
+	hasNested := false
+	replaceWhole := false
+	for _, part := range maskParts {
+		if part == "httpTarget" {
+			replaceWhole = true
+		}
+		if strings.HasPrefix(part, "httpTarget.") {
+			hasNested = true
+		}
+	}
+	if replaceWhole || !hasNested {
+		raw, _ := json.Marshal(incoming)
+		return string(raw)
+	}
+	merged := map[string]any{}
+	if strings.TrimSpace(existing) != "" {
+		_ = json.Unmarshal([]byte(existing), &merged)
+	}
+	for _, part := range maskParts {
+		if !strings.HasPrefix(part, "httpTarget.") {
+			continue
+		}
+		sub := strings.TrimPrefix(part, "httpTarget.")
+		if idx := strings.IndexByte(sub, '.'); idx > 0 {
+			sub = sub[:idx]
+		}
+		if val, ok := incoming[sub]; ok {
+			merged[sub] = val
+		}
+	}
+	raw, _ := json.Marshal(merged)
+	return string(raw)
 }
 
 func (s *Service) deleteJob(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -473,6 +628,76 @@ func authTokenFieldPresent(raw json.RawMessage) bool {
 	return s != "" && s != "null"
 }
 
+func validSchedulerUpdateMaskField(part string) bool {
+	field := part
+	if idx := strings.IndexByte(field, '.'); idx >= 0 {
+		field = field[:idx]
+	}
+	switch field {
+	case "schedule", "timeZone", "state", "httpTarget", "pubsubTarget":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateSchedulerJob(job store.SchedulerJob) error {
+	schedule := strings.TrimSpace(job.Schedule)
+	if schedule == "" {
+		return fmt.Errorf("schedule is required")
+	}
+	tz := strings.TrimSpace(job.TimeZone)
+	if tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return fmt.Errorf("invalid timeZone %q", tz)
+		}
+	}
+	if store.NextCronRunRFC3339(schedule, tz, time.Now().UTC()) == "" {
+		return fmt.Errorf("invalid schedule expression %q", schedule)
+	}
+	if job.HTTPTargetJSON != "" {
+		var ht struct {
+			URI        string `json:"uri"`
+			HttpMethod string `json:"httpMethod"`
+			Body       string `json:"body"`
+		}
+		if err := json.Unmarshal([]byte(job.HTTPTargetJSON), &ht); err != nil {
+			return fmt.Errorf("invalid httpTarget")
+		}
+		if strings.TrimSpace(ht.URI) == "" {
+			return fmt.Errorf("httpTarget.uri is required")
+		}
+		switch strings.ToUpper(strings.TrimSpace(ht.HttpMethod)) {
+		case "", "GET", "POST", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS":
+		default:
+			return fmt.Errorf("invalid httpTarget.httpMethod %q", ht.HttpMethod)
+		}
+		if strings.TrimSpace(ht.Body) != "" {
+			if _, err := base64.StdEncoding.DecodeString(strings.TrimSpace(ht.Body)); err != nil {
+				return fmt.Errorf("httpTarget.body must be base64")
+			}
+		}
+	}
+	if job.PubsubTargetJSON != "" {
+		var pt struct {
+			TopicName string `json:"topicName"`
+			Data      string `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(job.PubsubTargetJSON), &pt); err != nil {
+			return fmt.Errorf("invalid pubsubTarget")
+		}
+		if strings.TrimSpace(pt.TopicName) == "" {
+			return fmt.Errorf("pubsubTarget.topicName is required")
+		}
+		if strings.TrimSpace(pt.Data) != "" {
+			if _, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pt.Data)); err != nil {
+				return fmt.Errorf("pubsubTarget.data must be base64")
+			}
+		}
+	}
+	return nil
+}
+
 func parseJobBody(project, location, jobID string, body map[string]any) store.SchedulerJob {
 	schedule, _ := body["schedule"].(string)
 	tz, _ := body["timeZone"].(string)
@@ -509,13 +734,14 @@ func parseJobBody(project, location, jobID string, body map[string]any) store.Sc
 
 func toJobJSON(job store.SchedulerJob) map[string]any {
 	out := map[string]any{
-		"name":            job.Name,
-		"schedule":        job.Schedule,
-		"timeZone":        job.TimeZone,
-		"state":           job.State,
-		"userUpdateTime":  job.UpdatedAt,
-		"lastAttemptTime": job.LastAttemptTime,
-		"scheduleTime":    job.NextRunTime,
+		"name":           job.Name,
+		"schedule":       job.Schedule,
+		"timeZone":       job.TimeZone,
+		"state":          job.State,
+		"userUpdateTime": job.UpdatedAt,
+	}
+	if job.LastAttemptTime != "" {
+		out["lastAttemptTime"] = job.LastAttemptTime
 	}
 	if job.NextRunTime != "" {
 		out["scheduleTime"] = job.NextRunTime
@@ -524,9 +750,6 @@ func toJobJSON(job store.SchedulerJob) map[string]any {
 		var ht any
 		_ = json.Unmarshal([]byte(job.HTTPTargetJSON), &ht)
 		out["httpTarget"] = ht
-	}
-	if job.OIDCAudience != "" {
-		out["oidcTokenAudience"] = job.OIDCAudience
 	}
 	if job.PubsubTargetJSON != "" {
 		var pt any
@@ -686,11 +909,7 @@ func mintHTTPDispatchAuth(tokens labtoken.TokenStore, httpJSON, email, targetURL
 		if aud == "" {
 			aud = strings.TrimSpace(targetURL)
 		}
-		tok, err := jwtutil.SignLabOIDCRS256(map[string]any{
-			"aud":   aud,
-			"email": email,
-			"sub":   email,
-		})
+		tok, err := jwtutil.SignServiceAccountOIDC(email, aud, time.Now().UTC())
 		if err != nil {
 			return ""
 		}

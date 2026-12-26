@@ -41,4 +41,16 @@ func TestStripDockerLogHeader(t *testing.T) {
 	if stripDockerLogHeader(stderr) != "err" {
 		t.Fatalf("stderr=%q", stripDockerLogHeader(stderr))
 	}
+	multi := append(
+		[]byte{1, 0, 0, 0, 0, 0, 0, 5, 'h', 'e', 'l', 'l', 'o'},
+		[]byte{2, 0, 0, 0, 0, 0, 0, 2, '\n', 'x'}...,
+	)
+	if got := stripDockerLogHeader(multi); got != "hello\nx" {
+		t.Fatalf("multi=%q", got)
+	}
+	// A malformed frame sequence falls back to raw bytes rather than dropping output.
+	partial := []byte{1, 0, 0, 0, 0, 0, 0, 9, 'x'}
+	if got := stripDockerLogHeader(partial); got != string(partial) {
+		t.Fatalf("partial=%q", got)
+	}
 }

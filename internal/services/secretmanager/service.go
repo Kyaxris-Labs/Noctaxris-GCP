@@ -2,10 +2,14 @@ package secretmanager
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"hash/crc32"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,7 +48,7 @@ type Service struct {
 func (s *Service) RegisterREST(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/projects/{project}/secrets", s.httpCreateSecret)
 	mux.HandleFunc("GET /v1/projects/{project}/secrets", s.httpListSecrets)
-	// Secret ids can carry a namespaced slash (for example railmount/release).
+	// Secret ids can carry a namespaced slash (for example team/release).
 	// Parse the remainder ourselves so gcloud, which does not percent-encode the
 	// slash when building the URL path, reaches the same handlers.
 	mux.HandleFunc("GET /v1/projects/{project}/secrets/{rest...}", s.httpSecretRestGet)
@@ -254,6 +258,11 @@ func (s *Service) httpListSecrets(w http.ResponseWriter, r *http.Request) {
 	if !s.requireHTTP(w, r, "secretmanager.secrets.list", projectResource(project)) {
 		return
 	}
+	offset, limit, filter, perr := parseSecretListPage(r)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	list, err := s.Store.ListSecrets(project)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -261,9 +270,17 @@ func (s *Service) httpListSecrets(w http.ResponseWriter, r *http.Request) {
 	}
 	secrets := make([]map[string]any, 0, len(list))
 	for i := range list {
+		if !secretMatchesFilter(&list[i], filter) {
+			continue
+		}
 		secrets = append(secrets, secretJSON(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"secrets": secrets})
+	page, next := paginateSecretList(secrets, offset, limit)
+	out := map[string]any{"secrets": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) httpGetSecret(w http.ResponseWriter, r *http.Request) {
@@ -420,6 +437,10 @@ func (s *Service) httpGetIamPolicy(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSecretHTTP(w, r, "secretmanager.secrets.getIamPolicy", name, project) {
 		return
 	}
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
+		return
+	}
 	if _, ok, err := s.Store.GetSecret(name); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -483,10 +504,13 @@ func (s *Service) httpSetIamPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, *req.Policy)
+	restlab.WriteStoredPolicy(w, s.Store, name)
 }
 
 func (s *Service) httpTestIamPermissions(w http.ResponseWriter, r *http.Request) {
@@ -612,7 +636,8 @@ func (s *Service) httpAccessVersion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"name": v.Name,
 		"payload": map[string]any{
-			"data": base64.StdEncoding.EncodeToString(plain),
+			"data":       base64.StdEncoding.EncodeToString(plain),
+			"dataCrc32c": strconv.FormatInt(secretDataCrc32c(plain), 10),
 		},
 	})
 }
@@ -660,6 +685,18 @@ func (s *Service) httpListVersions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSecretHTTP(w, r, "secretmanager.versions.list", name, project) {
 		return
 	}
+	if _, ok, err := s.Store.GetSecret(name); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "secret not found")
+		return
+	}
+	offset, limit, perr := parseSecretVersionListPage(r)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	list, err := s.Store.ListSecretVersions(name, parseSecretVersionStateFilter(r.URL.Query().Get("filter")))
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -669,7 +706,12 @@ func (s *Service) httpListVersions(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		versions = append(versions, versionJSON(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"versions": versions})
+	page, next := paginateSecretList(versions, offset, limit)
+	out := map[string]any{"versions": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) httpGetVersion(w http.ResponseWriter, r *http.Request) {
@@ -708,6 +750,7 @@ func secretJSON(sec *store.Secret) map[string]any {
 	out := map[string]any{
 		"name":        sec.Name,
 		"createTime":  sec.CreatedAt,
+		"etag":        secretEtag(sec.Name, sec.CreatedAt),
 		"labels":      labels,
 		"annotations": annotations,
 		"replication": replication,
@@ -753,11 +796,111 @@ func parseSecretVersionStateFilter(filter string) string {
 }
 
 func versionJSON(v *store.SecretVersion) map[string]any {
-	return map[string]any{
+	out := map[string]any{
 		"name":       v.Name,
 		"createTime": v.CreatedAt,
+		"etag":       secretEtag(v.Name, v.State, v.CreatedAt, v.DestroyedAt),
 		"state":      v.State,
 	}
+	if v.DestroyedAt != "" {
+		out["destroyTime"] = v.DestroyedAt
+	}
+	return out
+}
+
+func secretEtag(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return base64.RawURLEncoding.EncodeToString(sum[:8])
+}
+
+func secretDataCrc32c(data []byte) int64 {
+	return int64(crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli)))
+}
+
+func parseSecretPageQuery(r *http.Request) (offset, limit int, err error) {
+	limit = 100
+	q := r.URL.Query()
+	if raw := strings.TrimSpace(q.Get("pageSize")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 0 || n > 1000 {
+			return 0, 0, errors.New("Invalid value for pageSize")
+		}
+		if n > 0 {
+			limit = n
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("pageToken")); raw != "" {
+		decoded, derr := base64.RawURLEncoding.DecodeString(raw)
+		if derr != nil {
+			return 0, 0, errors.New("Invalid value for pageToken")
+		}
+		n, aerr := strconv.Atoi(string(decoded))
+		if aerr != nil || n < 0 {
+			return 0, 0, errors.New("Invalid value for pageToken")
+		}
+		offset = n
+	}
+	return offset, limit, nil
+}
+
+func parseSecretListPage(r *http.Request) (offset, limit int, filter string, err error) {
+	offset, limit, err = parseSecretPageQuery(r)
+	filter = strings.TrimSpace(r.URL.Query().Get("filter"))
+	return offset, limit, filter, err
+}
+
+func parseSecretVersionListPage(r *http.Request) (offset, limit int, err error) {
+	return parseSecretPageQuery(r)
+}
+
+func secretMatchesFilter(sec *store.Secret, filter string) bool {
+	filter = strings.TrimSpace(filter)
+	if filter == "" {
+		return true
+	}
+	for _, clause := range strings.Fields(filter) {
+		clause = strings.Trim(clause, `"`)
+		switch {
+		case strings.HasPrefix(clause, "labels."):
+			kv := strings.TrimPrefix(clause, "labels.")
+			key, want, ok := strings.Cut(kv, "=")
+			if !ok || sec.Labels[key] != want {
+				return false
+			}
+		case strings.HasPrefix(clause, "labels:"):
+			kv := strings.TrimPrefix(clause, "labels:")
+			key, want, ok := strings.Cut(kv, "=")
+			if !ok || sec.Labels[key] != want {
+				return false
+			}
+		case strings.HasPrefix(clause, "name:"):
+			if !strings.Contains(sec.Name, strings.TrimPrefix(clause, "name:")) {
+				return false
+			}
+		case strings.HasPrefix(clause, "name="):
+			if !strings.HasSuffix(sec.Name, strings.TrimPrefix(clause, "name=")) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func paginateSecretList(items []map[string]any, offset, limit int) ([]map[string]any, string) {
+	if offset >= len(items) {
+		return []map[string]any{}, ""
+	}
+	end := offset + limit
+	if end > len(items) {
+		end = len(items)
+	}
+	next := ""
+	if end < len(items) {
+		next = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
+	}
+	return items[offset:end], next
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -923,9 +1066,10 @@ func (s *Service) AccessSecretVersion(ctx context.Context, req *secretmanagerpb.
 			return nil, status.Errorf(codes.Internal, "%v", err)
 		}
 	}
+	crc := secretDataCrc32c(plain)
 	return &secretmanagerpb.AccessSecretVersionResponse{
 		Name:    v.Name,
-		Payload: &secretmanagerpb.SecretPayload{Data: plain},
+		Payload: &secretmanagerpb.SecretPayload{Data: plain, DataCrc32C: &crc},
 	}, nil
 }
 
@@ -991,9 +1135,19 @@ func (s *Service) SetIamPolicy(ctx context.Context, req *iampb.SetIamPolicyReque
 		return nil, status.Error(codes.PermissionDenied, "binding member is not permitted")
 	}
 	if err := s.Store.PutIAMPolicyJSON(req.GetResource(), pol); err != nil {
+		if errors.Is(err, store.ErrIAMPolicyEtagMismatch) {
+			return nil, status.Error(codes.Aborted, "There were concurrent policy changes. Please retry the whole read-modify-write with exponential backoff.")
+		}
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
-	return req.GetPolicy(), nil
+	raw, ok, err := s.Store.GetIAMPolicyJSON(req.GetResource())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "%v", err)
+	}
+	if !ok {
+		return req.GetPolicy(), nil
+	}
+	return authzToIAMPolicy(raw)
 }
 
 func (s *Service) TestIamPermissions(ctx context.Context, req *iampb.TestIamPermissionsRequest) (*iampb.TestIamPermissionsResponse, error) {

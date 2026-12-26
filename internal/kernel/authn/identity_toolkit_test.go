@@ -49,7 +49,7 @@ func TestIdentityToolkitRejectsUnsigned(t *testing.T) {
 		t.Fatal("unsigned token must be rejected")
 	}
 	a := &authn.Authenticator{RootAccessToken: "root-token", RootServiceAccount: "root@example.iam.gserviceaccount.com"}
-	if _, err := a.AuthenticateToken(unsigned); err != authn.ErrUnauthenticated {
+	if _, err := a.AuthenticateToken(unsigned); err != authn.ErrInvalidToken {
 		t.Fatalf("AuthenticateToken unsigned: %v", err)
 	}
 }

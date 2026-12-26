@@ -173,17 +173,17 @@ func TestOAuthJWTBearerRejects(t *testing.T) {
 	}
 
 	expired := signSAJWT(t, priv, email, cred["private_key_id"], "https://oauth2.googleapis.com/token", now.Add(-2*time.Hour), now.Add(-time.Hour))
-	if rec = post(expired); rec.Code != http.StatusUnauthorized {
+	if rec = post(expired); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expired status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
 	farIat := signSAJWT(t, priv, email, cred["private_key_id"], "https://oauth2.googleapis.com/token", now.Add(time.Hour), now.Add(2*time.Hour))
-	if rec = post(farIat); rec.Code != http.StatusUnauthorized {
+	if rec = post(farIat); rec.Code != http.StatusBadRequest {
 		t.Fatalf("far iat status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
 	badAud := signSAJWT(t, priv, email, cred["private_key_id"], "https://evil.example/token", now, now.Add(time.Hour))
-	if rec = post(badAud); rec.Code != http.StatusUnauthorized {
+	if rec = post(badAud); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad aud status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
@@ -192,7 +192,7 @@ func TestOAuthJWTBearerRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrongKey := signSAJWT(t, other, email, cred["private_key_id"], "https://oauth2.googleapis.com/token", now, now.Add(time.Hour))
-	if rec = post(wrongKey); rec.Code != http.StatusUnauthorized {
+	if rec = post(wrongKey); rec.Code != http.StatusBadRequest {
 		t.Fatalf("wrong key status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

@@ -171,7 +171,7 @@ func (s *Server) handleHTTPCatcherAccept(w http.ResponseWriter, r *http.Request)
 // Handler returns the h2c-capable HTTP handler (REST + gRPC).
 func (s *Server) Handler() http.Handler {
 	inner := http.HandlerFunc(s.serveHTTP)
-	return h2c.NewHandler(s.withMiddleware(inner), &http2.Server{})
+	return h2c.NewHandler(errorEnvelopeMiddleware(s.withMiddleware(inner)), &http2.Server{})
 }
 
 func (s *Server) withMiddleware(next http.Handler) http.Handler {
@@ -237,12 +237,16 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 
 		p, err := s.authn.AuthenticateRequest(r)
 		if err != nil {
-			if errors.Is(err, authn.ErrUnauthenticated) {
+			if errors.Is(err, authn.ErrUnauthenticated) || errors.Is(err, authn.ErrInvalidToken) {
 				if artifactregistry.IsRegistryV2Path(r.URL.Path) {
-					w.Header().Set("Docker-Distribution-API-Version", "registry/2.0")
-					w.Header().Set("WWW-Authenticate", "Bearer")
+					artifactregistry.WriteRegistryUnauthorized(w, r)
+					return
 				}
-				gcperrors.Unauthenticated(w, "")
+				if errors.Is(err, authn.ErrInvalidToken) {
+					gcperrors.Unauthenticated(w, "Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential. See https://developers.google.com/identity/sign-in/web/devconsole-project.")
+				} else {
+					gcperrors.Unauthenticated(w, "")
+				}
 				return
 			}
 			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())

@@ -48,7 +48,6 @@ func TestSchedulerPubsubTargetRequiresTopicsPublish(t *testing.T) {
 			Role:    "projects/" + project + "/roles/schedOnly",
 			Members: []string{"serviceAccount:" + sched},
 		}},
-		Etag: "ACAB",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +119,6 @@ func TestSchedulerPubsubTargetPublishOnTopicResource(t *testing.T) {
 			Role:    "projects/" + project + "/roles/schedOnly",
 			Members: []string{"serviceAccount:" + sched},
 		}},
-		Etag: "ACAB",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +135,6 @@ func TestSchedulerPubsubTargetPublishOnTopicResource(t *testing.T) {
 			Role:    "roles/pubsub.publisher",
 			Members: []string{"serviceAccount:" + sched},
 		}},
-		Etag: "ACAB",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +181,6 @@ func TestSchedulerPubsubTargetPublishOnTopicResource(t *testing.T) {
 				Members: []string{"serviceAccount:" + sched},
 			},
 		},
-		Etag: "ACAB",
 	}); err != nil {
 		t.Fatal(err)
 	}

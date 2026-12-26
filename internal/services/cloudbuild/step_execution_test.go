@@ -114,6 +114,51 @@ func TestCreateBuildStaysWorkingUntilRunnerFinishes(t *testing.T) {
 	}
 }
 
+func TestBuildLogURLUsesRequestHost(t *testing.T) {
+	st, mux, svc := setupStepExec(t)
+	svc.StepRunner = &cloudbuild.EngineRunner{
+		Store:       st,
+		ExecuteStep: func(context.Context, cloudbuild.BuildStep) (string, error) { return "", nil },
+	}
+	req := httptest.NewRequest(http.MethodPost,
+		"/v1/projects/noctaxris-gcp-local/locations/us-central1/builds",
+		bytes.NewReader([]byte(`{"steps":[{"name":"alpine:3.23"}]}`)))
+	req.Host = "203.0.113.9:14610"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create regional build status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var op map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &op); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := op["metadata"].(map[string]any)
+	build, _ := meta["build"].(map[string]any)
+	id, _ := build["id"].(string)
+	want := "http://203.0.113.9:14610/v1/projects/noctaxris-gcp-local/locations/us-central1/builds/" + id + "/logs"
+	if build["logUrl"] != want {
+		t.Fatalf("create logUrl=%#v want %q", build["logUrl"], want)
+	}
+	req = httptest.NewRequest(http.MethodPost,
+		"/v1/projects/noctaxris-gcp-local/locations/us-central1/builds/"+id+":retry",
+		bytes.NewReader([]byte("{}")))
+	req.Host = "203.0.113.9:14610"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &op)
+	meta, _ = op["metadata"].(map[string]any)
+	build, _ = meta["build"].(map[string]any)
+	retryID, _ := build["id"].(string)
+	wantRetry := "http://203.0.113.9:14610/v1/projects/noctaxris-gcp-local/locations/us-central1/builds/" + retryID + "/logs"
+	if build["logUrl"] != wantRetry {
+		t.Fatalf("retry logUrl=%#v want %q", build["logUrl"], wantRetry)
+	}
+}
+
 func TestGetBuildSuccessAfterInjectedRunner(t *testing.T) {
 	st, mux, svc := setupStepExec(t)
 	svc.StepRunner = &cloudbuild.EngineRunner{

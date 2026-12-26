@@ -39,19 +39,21 @@ func (h *Handler) MountOAuth(mux *http.ServeMux) {
 }
 
 func (h *Handler) oauthJWTBearerToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	grantType, assertion, _ := parseOAuthTokenForm(r)
 	if grantType != GrantTypeJWTBearer {
-		gcperrors.InvalidArgument(w, "grant_type must be "+GrantTypeJWTBearer)
+		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "Invalid grant_type; expected "+GrantTypeJWTBearer)
 		return
 	}
 	if strings.TrimSpace(assertion) == "" {
-		gcperrors.InvalidArgument(w, "assertion is required")
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "assertion is required")
 		return
 	}
 
 	saEmail, err := h.verifySAJWTBearer(assertion)
 	if err != nil {
-		gcperrors.Unauthenticated(w, "invalid_grant")
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Invalid JWT: "+err.Error())
 		return
 	}
 	sa, ok, err := h.Store.GetServiceAccount(saEmail)
@@ -60,7 +62,7 @@ func (h *Handler) oauthJWTBearerToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok || sa.DeletedAt != "" || sa.Disabled {
-		gcperrors.Unauthenticated(w, "invalid_grant")
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "Invalid JWT: unknown or disabled service account")
 		return
 	}
 
@@ -75,6 +77,19 @@ func (h *Handler) oauthJWTBearerToken(w http.ResponseWriter, r *http.Request) {
 		"token_type":   "Bearer",
 		"expires_in":   int(oauthAccessTokenTTL / time.Second),
 	})
+}
+
+// writeOAuthError writes an RFC 6749 token endpoint error response.
+func writeOAuthError(w http.ResponseWriter, status int, code, description string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.WriteHeader(status)
+	body := map[string]any{"error": code}
+	if description != "" {
+		body["error_description"] = description
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func parseOAuthTokenForm(r *http.Request) (grantType, assertion, scope string) {
@@ -133,6 +148,9 @@ func (h *Handler) verifySAJWTBearer(assertion string) (saEmail string, err error
 	}
 	now := h.now().UTC()
 	if err := validateOAuthJWTTime(claims, now); err != nil {
+		return "", err
+	}
+	if err := validateOAuthJWTScope(claims); err != nil {
 		return "", err
 	}
 
@@ -213,16 +231,52 @@ func validateOAuthJWTTime(claims map[string]any, now time.Time) error {
 	if exp > nowUnix+int64(oauthMaxJWTLIfe/time.Second)+int64(oauthMaxClockSkew/time.Second) {
 		return fmt.Errorf("oauth jwt: exp too far")
 	}
-	if iat, ok := claimUnixSeconds(claims, "iat"); ok {
-		if iat > nowUnix+int64(oauthMaxClockSkew/time.Second) {
-			return fmt.Errorf("oauth jwt: iat far future")
-		}
-		if exp-iat > int64(oauthMaxJWTLIfe/time.Second)+int64(oauthMaxClockSkew/time.Second) {
-			return fmt.Errorf("oauth jwt: lifetime too long")
-		}
+	iat, ok := claimUnixSeconds(claims, "iat")
+	if !ok {
+		return fmt.Errorf("oauth jwt: iat required")
+	}
+	if iat > nowUnix+int64(oauthMaxClockSkew/time.Second) {
+		return fmt.Errorf("oauth jwt: iat far future")
+	}
+	if exp-iat > int64(oauthMaxJWTLIfe/time.Second)+int64(oauthMaxClockSkew/time.Second) {
+		return fmt.Errorf("oauth jwt: lifetime too long")
 	}
 	if claimNotYetValid(claims, now) {
 		return fmt.Errorf("oauth jwt: not yet valid")
+	}
+	return nil
+}
+
+// validateOAuthJWTScope rejects scopes that are not Google OAuth 2.0 scopes.
+// The claim is optional for lab compatibility: service-account grant callers
+// that omit it run with the full lab scope, but a present value must be
+// well-formed.
+func validateOAuthJWTScope(claims map[string]any) error {
+	var scopes []string
+	switch v := claims["scope"].(type) {
+	case nil:
+		return nil
+	case string:
+		scopes = strings.Fields(v)
+	case []any:
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return fmt.Errorf("oauth jwt: invalid scope")
+			}
+			scopes = append(scopes, strings.Fields(s)...)
+		}
+	default:
+		return fmt.Errorf("oauth jwt: invalid scope")
+	}
+	for _, scope := range scopes {
+		if scope == "openid" || scope == "email" || scope == "profile" {
+			continue
+		}
+		if !strings.HasPrefix(scope, "https://www.googleapis.com/auth/") ||
+			len(scope) == len("https://www.googleapis.com/auth/") {
+			return fmt.Errorf("oauth jwt: invalid scope %q", scope)
+		}
 	}
 	return nil
 }

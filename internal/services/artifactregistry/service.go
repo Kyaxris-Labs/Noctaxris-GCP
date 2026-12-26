@@ -12,6 +12,7 @@ import (
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authz"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/restlab"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
+	"io"
 )
 
 // DefaultLocation is the lab default Artifact Registry location.
@@ -32,6 +33,7 @@ type principalFunc func(*http.Request) (authn.Principal, bool)
 // Registry V2 uses GET/POST/PUT /v2/{name...} because ServeMux {name...} may only be the final path element.
 // GET patterns also match HEAD (ServeMux rule); explicit HEAD routes conflict with Logging GET /v2/projects/....
 func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
+	mux.HandleFunc("GET /v1/projects/{project}/locations", s.wrap(principalFrom, s.listLocations))
 	mux.HandleFunc("GET /v1/projects/{project}/locations/{location}/repositories", s.wrap(principalFrom, s.listRepositories))
 	mux.HandleFunc("POST /v1/projects/{project}/locations/{location}/repositories", s.wrap(principalFrom, s.createRepository))
 	mux.HandleFunc("GET /v1/projects/{project}/locations/{location}/repositories/{repository}", s.wrap(principalFrom, s.getRepository))
@@ -40,6 +42,7 @@ func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("DELETE /v1/projects/{project}/locations/{location}/repositories/{repository}", s.wrap(principalFrom, s.deleteRepository))
 
 	mux.HandleFunc("GET /v1/projects/{project}/locations/{location}/repositories/{repository}/files", s.wrap(principalFrom, s.listFiles))
+	mux.HandleFunc("GET /v1/projects/{project}/locations/{location}/repositories/{repository}/dockerImages", s.wrap(principalFrom, s.listDockerImages))
 
 	mux.HandleFunc("GET /v1/projects/{project}/locations/{location}/repositories/{repository}/packages", s.wrap(principalFrom, s.listPackages))
 	mux.HandleFunc("POST /v1/projects/{project}/locations/{location}/repositories/{repository}/packages", s.wrap(principalFrom, s.createPackage))
@@ -279,14 +282,60 @@ func (s *Service) repositoryPOSTAction(w http.ResponseWriter, r *http.Request, p
 	case "getIamPolicy":
 		// Some clients POST getIamPolicy; accept both.
 		s.getIamPolicy(w, r, p, project, location, id)
+	case "testIamPermissions":
+		s.testIamPermissions(w, r, p, project, location, id)
 	default:
 		gcperrors.NotFound(w, "unknown Artifact Registry method")
 	}
 }
 
-func (s *Service) getIamPolicy(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, id string) {
+func (s *Service) testIamPermissions(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, id string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		gcperrors.InvalidArgument(w, "unable to read body")
+		return
+	}
+	var req struct {
+		Permissions []string `json:"permissions"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			gcperrors.InvalidArgument(w, "invalid testIamPermissions body")
+			return
+		}
+	}
+	for _, permission := range req.Permissions {
+		if strings.ContainsAny(permission, "*?") || strings.TrimSpace(permission) == "" {
+			gcperrors.InvalidArgument(w, "permissions must not contain wildcards or be empty")
+			return
+		}
+	}
+	name := repoName(project, location, id)
+	if _, ok, err := s.Store.GetArRepository(name); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"permissions": []string{}})
+		return
+	}
+	granted, err := s.Authz.TestIamPermissionsAny(p.Email, p.IsRoot, []string{name, "projects/" + project}, req.Permissions)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if granted == nil {
+		granted = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"permissions": granted})
+}
+
+func (s *Service) getIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, id string) {
 	if err := s.requireRepo(p, "artifactregistry.repositories.getIamPolicy", project, location, id); err != nil {
 		writeAuthzErr(w, err)
+		return
+	}
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
 	}
 	name := repoName(project, location, id)
@@ -336,10 +385,13 @@ func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.P
 		return
 	}
 	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, *req.Policy)
+	restlab.WriteStoredPolicy(w, s.Store, name)
 }
 
 func (s *Service) patchRepository(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -397,6 +449,24 @@ func fieldMaskHas(mask, field string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Service) listLocations(w http.ResponseWriter, r *http.Request, p authn.Principal) {
+	project := r.PathValue("project")
+	if err := s.require(p, "artifactregistry.locations.list", project); err != nil {
+		writeAuthzErr(w, err)
+		return
+	}
+	locations := []string{"us-central1", "us-east1", "us-west1", "europe-west1", "asia-east1", "asia-northeast1"}
+	items := make([]map[string]any, 0, len(locations))
+	for _, loc := range locations {
+		items = append(items, map[string]any{
+			"name":        fmt.Sprintf("projects/%s/locations/%s", project, loc),
+			"locationId":  loc,
+			"displayName": loc,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"locations": items})
 }
 
 func (s *Service) listFiles(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -539,6 +609,25 @@ func (s *Service) createPackage(w http.ResponseWriter, r *http.Request, p authn.
 	writeJSON(w, http.StatusOK, toPackageJSON(out))
 }
 
+func (s *Service) listDockerImages(w http.ResponseWriter, r *http.Request, p authn.Principal) {
+	project := r.PathValue("project")
+	location := r.PathValue("location")
+	repoID, _ := splitColonAction(r.PathValue("repository"))
+	if err := s.requireRepo(p, "artifactregistry.dockerimages.list", project, location, repoID); err != nil {
+		writeAuthzErr(w, err)
+		return
+	}
+	repo := repoName(project, location, repoID)
+	if _, ok, err := s.Store.GetArRepository(repo); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "Repository not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"dockerImages": []map[string]any{}})
+}
+
 func (s *Service) listPackages(w http.ResponseWriter, r *http.Request, p authn.Principal) {
 	project := r.PathValue("project")
 	location := r.PathValue("location")
@@ -547,7 +636,15 @@ func (s *Service) listPackages(w http.ResponseWriter, r *http.Request, p authn.P
 		writeAuthzErr(w, err)
 		return
 	}
-	list, err := s.Store.ListArPackages(repoName(project, location, repoID))
+	repo := repoName(project, location, repoID)
+	if _, ok, err := s.Store.GetArRepository(repo); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "Repository not found")
+		return
+	}
+	list, err := s.Store.ListArPackages(repo)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -677,7 +774,23 @@ func (s *Service) listVersions(w http.ResponseWriter, r *http.Request, p authn.P
 		writeAuthzErr(w, err)
 		return
 	}
-	list, err := s.Store.ListArVersions(packageName(repoName(project, location, repoID), pkgID))
+	repo := repoName(project, location, repoID)
+	if _, ok, err := s.Store.GetArRepository(repo); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "Repository not found")
+		return
+	}
+	pkgName := packageName(repo, pkgID)
+	if _, ok, err := s.Store.GetArPackage(pkgName); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "Package not found")
+		return
+	}
+	list, err := s.Store.ListArVersions(pkgName)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return

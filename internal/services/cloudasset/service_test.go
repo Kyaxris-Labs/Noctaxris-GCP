@@ -211,9 +211,12 @@ func TestCloudAssetAuthzDeny(t *testing.T) {
 	eval := &authz.Evaluator{Policies: st}
 	mux := http.NewServeMux()
 	svc := &cloudasset.Service{Store: st, Authz: eval}
-	svc.Mount(mux, func(*http.Request) (authn.Principal, bool) {
+	requireViewer := func(*http.Request) (authn.Principal, bool) {
 		return authn.Principal{Email: viewer, IsRoot: false}, true
-	})
+	}
+	svc.Mount(mux, requireViewer)
+	crm := &resourcemanager.Handler{Store: st, Authz: eval, Principal: requireViewer}
+	crm.Mount(mux)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/projects/"+project+":searchAllResources", nil)
 	rec := httptest.NewRecorder()

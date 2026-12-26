@@ -65,7 +65,7 @@ func (s *Store) CreateFirebaseUser(u FirebaseUser) (*FirebaseUser, bool, error) 
 // GetFirebaseUserByEmail loads a user by project+email.
 func (s *Store) GetFirebaseUserByEmail(projectID, email string) (*FirebaseUser, bool, error) {
 	return s.scanFirebaseUser(
-		`SELECT local_id, project_id, email, password_hash, display_name, disabled, custom_attributes, created_at
+		`SELECT local_id, project_id, email, password_hash, display_name, disabled, custom_attributes, created_at, tenant_id
 		 FROM firebase_users WHERE project_id = ? AND email = ?`,
 		projectID, strings.ToLower(strings.TrimSpace(email)),
 	)
@@ -74,7 +74,7 @@ func (s *Store) GetFirebaseUserByEmail(projectID, email string) (*FirebaseUser, 
 // GetFirebaseUserByLocalID loads a user by local id.
 func (s *Store) GetFirebaseUserByLocalID(localID string) (*FirebaseUser, bool, error) {
 	return s.scanFirebaseUser(
-		`SELECT local_id, project_id, email, password_hash, display_name, disabled, custom_attributes, created_at
+		`SELECT local_id, project_id, email, password_hash, display_name, disabled, custom_attributes, created_at, tenant_id
 		 FROM firebase_users WHERE local_id = ?`,
 		localID,
 	)
@@ -99,7 +99,7 @@ func (s *Store) scanFirebaseUser(q string, args ...any) (*FirebaseUser, bool, er
 	var u FirebaseUser
 	var disabled int
 	err := s.db.QueryRow(q, args...).Scan(
-		&u.LocalID, &u.ProjectID, &u.Email, &u.PasswordHash, &u.DisplayName, &disabled, &u.CustomAttributes, &u.CreatedAt,
+		&u.LocalID, &u.ProjectID, &u.Email, &u.PasswordHash, &u.DisplayName, &disabled, &u.CustomAttributes, &u.CreatedAt, &u.TenantID,
 	)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
@@ -122,7 +122,7 @@ func (s *Store) ListFirebaseUsersPage(projectID string, pageSize int, pageToken 
 	if pageSize <= 0 {
 		pageSize = 1000
 	}
-	q := `SELECT local_id, project_id, email, password_hash, display_name, disabled, custom_attributes, created_at
+	q := `SELECT local_id, project_id, email, password_hash, display_name, disabled, custom_attributes, created_at, tenant_id
 	      FROM firebase_users WHERE project_id = ?`
 	args := []any{projectID}
 	if pageToken != "" {
@@ -140,7 +140,7 @@ func (s *Store) ListFirebaseUsersPage(projectID string, pageSize int, pageToken 
 	for rows.Next() {
 		var u FirebaseUser
 		var disabled int
-		if err := rows.Scan(&u.LocalID, &u.ProjectID, &u.Email, &u.PasswordHash, &u.DisplayName, &disabled, &u.CustomAttributes, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.LocalID, &u.ProjectID, &u.Email, &u.PasswordHash, &u.DisplayName, &disabled, &u.CustomAttributes, &u.CreatedAt, &u.TenantID); err != nil {
 			return nil, "", err
 		}
 		u.Disabled = disabled != 0

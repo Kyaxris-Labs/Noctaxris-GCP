@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/config"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/jwtutil"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/server"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/iam"
 )
@@ -336,10 +337,21 @@ func TestIAMUndeleteSignBlobKeysPageAndDisabledGate(t *testing.T) {
 	if err := json.Unmarshal(signRec.Body.Bytes(), &signBody); err != nil {
 		t.Fatal(err)
 	}
+	signedText, _ := signBody["signedBlob"].(string)
+	signed, _ := base64.StdEncoding.DecodeString(signedText)
+	key, err := jwtutil.LabOIDCPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	wantSum := sha256.Sum256([]byte("hello-lab"))
-	wantSig := base64.StdEncoding.EncodeToString(wantSum[:])
-	if signBody["signature"] != wantSig || signBody["keyId"] != "lab-sha256" {
-		t.Fatalf("signBlob = %#v want %s", signBody, wantSig)
+	if err := rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, wantSum[:], signed); err != nil {
+		t.Fatalf("signBlob RSA signature: %v body=%#v", err, signBody)
+	}
+	if _, extra := signBody["signature"]; extra {
+		t.Fatalf("signBlob must not return nonstandard signature field: %#v", signBody)
+	}
+	if signBody["keyId"] != jwtutil.LabOIDCKidForEnv() {
+		t.Fatalf("signBlob keyId = %#v", signBody["keyId"])
 	}
 
 	delReq := httptest.NewRequest(http.MethodDelete, "/v1/projects/"+cfg.ProjectID+"/serviceAccounts/"+email, nil)
@@ -398,13 +410,20 @@ func TestIAMSignJwtTheatre(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp["keyId"] != "lab-none" {
+	if resp["keyId"] == nil || resp["keyId"] == "" || resp["keyId"] == "lab-none" {
 		t.Fatalf("keyId = %#v", resp["keyId"])
 	}
 	signed, _ := resp["signedJwt"].(string)
 	parts := strings.Split(signed, ".")
-	if len(parts) != 3 || parts[2] != "" {
-		t.Fatalf("expected unsigned lab JWT (empty sig), got %q", signed)
+	if len(parts) != 3 || parts[2] == "" {
+		t.Fatalf("expected signed RS256 JWT, got %q", signed)
+	}
+	jwks, err := jwtutil.MarshalLabOIDCJWKS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jwtutil.VerifyCompactRS256(signed, jwks); err != nil {
+		t.Fatalf("signedJwt signature verification: %v", err)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {

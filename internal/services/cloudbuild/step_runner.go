@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/compute"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/httpegress"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/labtoken"
+	kmslab "github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/kms"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 )
 
@@ -113,6 +115,20 @@ func (r *EngineRunner) Run(ctx context.Context, build store.CbBuild) error {
 	if err != nil {
 		return r.failBuild(cur, err.Error())
 	}
+	metadataNetwork := ""
+	if r.ExecuteStep == nil && len(steps) > 0 {
+		email := parseBuildServiceAccountEmail(cur.BuildJSON, cur.ProjectID)
+		metaOpts, err := r.buildMetadataOptions(cur, email)
+		if err != nil {
+			return r.failBuild(cur, "build metadata credentials: "+err.Error())
+		}
+		shim, cleanup, err := r.startBuildMetadata(ctx, email, token, metaOpts)
+		if err != nil {
+			return r.failBuild(cur, "build metadata credentials: "+err.Error())
+		}
+		defer cleanup()
+		metadataNetwork = shim.NetworkName
+	}
 	for i, step := range steps {
 		if err := ctx.Err(); err != nil {
 			return r.failBuild(cur, err.Error())
@@ -131,7 +147,7 @@ func (r *EngineRunner) Run(ctx context.Context, build store.CbBuild) error {
 			return r.failBuild(cur, err.Error())
 		}
 		step = withBuildIdentityEnv(step, token, extraHosts)
-		stdout, err := r.runOneStep(ctx, step, extraHosts)
+		stdout, err := r.runOneStep(ctx, step, extraHosts, metadataNetwork)
 		if err != nil {
 			_ = r.Store.AppendCbBuildLogs(cur.Name, fmt.Sprintf("=== Step %d ===\n%s\n", i, stdout))
 			cur.BuildJSON = markStepStatusAt(cur.BuildJSON, i, "FAILURE")
@@ -151,7 +167,7 @@ func (r *EngineRunner) Run(ctx context.Context, build store.CbBuild) error {
 	return err
 }
 
-func (r *EngineRunner) runOneStep(ctx context.Context, step BuildStep, extraHosts []string) (string, error) {
+func (r *EngineRunner) runOneStep(ctx context.Context, step BuildStep, extraHosts []string, networkName string) (string, error) {
 	if r.ExecuteStep != nil {
 		return r.ExecuteStep(ctx, step)
 	}
@@ -165,12 +181,13 @@ func (r *EngineRunner) runOneStep(ctx context.Context, step BuildStep, extraHost
 		return "", fmt.Errorf("nested engine not configured")
 	}
 	res, err := cli.RunBuildStep(ctx, compute.BuildStepRun{
-		Image:      step.Image,
-		Entrypoint: step.Entrypoint,
-		Cmd:        step.Args,
-		Env:        step.Env,
-		Script:     step.Script,
-		ExtraHosts: extraHosts,
+		Image:       step.Image,
+		Entrypoint:  step.Entrypoint,
+		Cmd:         step.Args,
+		Env:         step.Env,
+		Script:      step.Script,
+		ExtraHosts:  extraHosts,
+		NetworkName: networkName,
 	})
 	if err != nil {
 		return res.Stdout, err
@@ -184,6 +201,8 @@ func (r *EngineRunner) runOneStep(ctx context.Context, step BuildStep, extraHost
 type secretManagerBinding struct {
 	Env         string
 	VersionName string
+	KMSKeyName  string
+	InlineValue string
 }
 
 func parseAvailableSecrets(buildJSON string) []secretManagerBinding {
@@ -208,6 +227,22 @@ func parseAvailableSecrets(buildJSON string) []secretManagerBinding {
 			continue
 		}
 		out = append(out, secretManagerBinding{Env: env, VersionName: ver})
+	}
+	inline, _ := avail["inline"].([]any)
+	for _, item := range inline {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		kmsKey := stringField(m["kmsKeyName"])
+		envMap, _ := m["envMap"].(map[string]any)
+		for env, raw := range envMap {
+			val, _ := raw.(string)
+			if strings.TrimSpace(env) == "" || strings.TrimSpace(val) == "" || kmsKey == "" {
+				continue
+			}
+			out = append(out, secretManagerBinding{Env: env, KMSKeyName: kmsKey, InlineValue: val})
+		}
 	}
 	return out
 }
@@ -241,6 +276,14 @@ func (r *EngineRunner) resolveStepSecrets(buildJSON string, steps []BuildStep, b
 		b, ok := byEnv[name]
 		if !ok {
 			return nil, fmt.Errorf("secretEnv %q not in availableSecrets", name)
+		}
+		if b.KMSKeyName != "" {
+			plain, derr := kmslab.DecryptSymmetricWithStore(r.Store, b.KMSKeyName, b.InlineValue, "")
+			if derr != nil {
+				return nil, fmt.Errorf("decrypt inline secret %s: %w", b.Env, derr)
+			}
+			out[name] = string(plain)
+			continue
 		}
 		secretName, versionID, ok := store.ParseSecretVersionName(b.VersionName)
 		if !ok {
@@ -357,11 +400,56 @@ func (r *EngineRunner) enforcePrivatePoolEgress(b store.CbBuild) error {
 		return nil
 	}
 	for _, ep := range httpEndpointsFromBuildJSON(b.BuildJSON) {
+		if isBuildMetadataEndpoint(ep) || isBuildInternalServiceEndpoint(ep) || isGoogleOAuthScopeURL(ep) {
+			continue
+		}
 		if err := httpegress.Validate(ep); err != nil {
 			return fmt.Errorf("NO_PUBLIC_EGRESS denied %s", ep)
 		}
 	}
 	return nil
+}
+
+// isGoogleOAuthScopeURL reports OAuth scope identifiers such as
+// https://www.googleapis.com/auth/cloudkms. They are permission strings, not
+// outbound HTTP destinations, and must not trip step script URL scanning.
+func isGoogleOAuthScopeURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	const prefix = "https://www.googleapis.com/auth/"
+	return strings.HasPrefix(strings.ToLower(trimmed), prefix) && len(trimmed) > len(prefix)
+}
+
+// isBuildInternalServiceEndpoint reports lab-local internal service URLs on
+// the briefing/app listener (port 8080) that a private-pool build may reach.
+func isBuildInternalServiceEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), "host.docker.internal") && u.Port() == "8080"
+}
+
+// isBuildMetadataEndpoint reports metadata-server URLs that live on the worker
+// (the per-build metadata shim), not on the public internet. Real Cloud Build
+// private pools with NO_PUBLIC_EGRESS still expose the metadata server.
+func isBuildMetadataEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "http") {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "80" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Hostname())) {
+	case "metadata.google.internal", "metadata", "169.254.169.254":
+		return true
+	default:
+		return false
+	}
 }
 
 func poolNoPublicEgress(p *store.CbWorkerPool) bool {
@@ -400,6 +488,24 @@ func isActiveBuildStatus(status string) bool {
 	}
 }
 
+func (r *EngineRunner) startBuildMetadata(ctx context.Context, email, token string, opts compute.BuildMetadataOptions) (compute.BuildMetadataShim, func(), error) {
+	host, cert := r.engineDial()
+	cli, err := compute.Dial(host, cert)
+	if err != nil {
+		return compute.BuildMetadataShim{}, nil, err
+	}
+	shim, err := cli.StartBuildMetadata(ctx, email, token, int(labtoken.DefaultLifetime/time.Second), opts)
+	if err != nil {
+		_ = cli.Close()
+		return compute.BuildMetadataShim{}, nil, err
+	}
+	cleanup := func() {
+		_ = cli.RemoveBuildMetadata(context.Background(), shim)
+		_ = cli.Close()
+	}
+	return shim, cleanup, nil
+}
+
 func (r *EngineRunner) buildStepIdentity(build store.CbBuild) (token string, extraHosts []string, err error) {
 	extraHosts = compute.HostGatewayExtraHosts()
 	if r == nil || r.Store == nil {
@@ -421,6 +527,41 @@ func (r *EngineRunner) buildStepIdentity(build store.CbBuild) (token string, ext
 		return "", extraHosts, err
 	}
 	return tok, extraHosts, nil
+}
+
+func (r *EngineRunner) buildMetadataOptions(build store.CbBuild, email string) (compute.BuildMetadataOptions, error) {
+	sa, ok, err := r.Store.GetServiceAccount(email)
+	if err != nil {
+		return compute.BuildMetadataOptions{}, err
+	}
+	if !ok {
+		return compute.BuildMetadataOptions{}, fmt.Errorf("build service account row missing")
+	}
+	projectID := strings.TrimSpace(build.ProjectID)
+	projectNumber := store.LabProjectNumber(projectID)
+	identityAllowed := false
+	if buildServiceAccountExplicit(build.BuildJSON) && r.Authz != nil {
+		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", projectID, email)
+		identityAllowed, err = r.Authz.EvaluateAny(email, false,
+			"iam.serviceAccounts.getOpenIdToken", saResource, "projects/"+projectID)
+		if err != nil {
+			return compute.BuildMetadataOptions{}, err
+		}
+	}
+	return compute.BuildMetadataOptions{
+		ProjectID:              projectID,
+		ProjectNumber:          projectNumber,
+		ServiceAccountUniqueID: strings.TrimSpace(sa.UniqueID),
+		IdentityAllowed:        identityAllowed,
+	}, nil
+}
+
+func buildServiceAccountExplicit(buildJSON string) bool {
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(buildJSON), &cfg); err != nil || cfg == nil {
+		return false
+	}
+	return strings.TrimSpace(stringField(cfg["serviceAccount"])) != ""
 }
 
 func parseBuildServiceAccountEmail(buildJSON, projectID string) string {

@@ -87,7 +87,7 @@ func TestServiceUsageFilterBatchGetAndUnknownMethods(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/v1/projects/"+project+"/widgets:batchGet", nil)
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
+	if rec.Code != http.StatusNotFound {
 		t.Fatalf("bad collection get status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
@@ -95,7 +95,7 @@ func TestServiceUsageFilterBatchGetAndUnknownMethods(t *testing.T) {
 		bytes.NewReader([]byte(`{}`)))
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
+	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown collection post status=%d body=%s", rec.Code, rec.Body.String())
 	}
 

@@ -788,7 +788,7 @@ func TestFirebaseAuthOOBClaimsVerifyPagination(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodPost, "/identitytoolkit.googleapis.com/v1/accounts:sendOobCode",
-		strings.NewReader(`{"requestType":"PASSWORD_RESET","email":"claims@example.com","targetProjectId":"`+project+`"}`))
+		strings.NewReader(`{"requestType":"PASSWORD_RESET","email":"claims@example.com","targetProjectId":"`+project+`","returnOobLink":true}`))
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -815,4 +815,3 @@ func TestFirebaseAuthOOBClaimsVerifyPagination(t *testing.T) {
 		t.Fatalf("signIn after reset status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
-

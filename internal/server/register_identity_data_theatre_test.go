@@ -251,7 +251,7 @@ func TestSTSTokenExchangeWIF(t *testing.T) {
 
 	// Bind viewer for wif:{providerId}:{subject} and retry.
 	wifMember := "wif:oidc:lab-sub"
-	pol := `{"policy":{"bindings":[{"role":"roles/viewer","members":["` + wifMember + `"]}],"etag":"wif1"}}`
+	pol := `{"policy":{"bindings":[{"role":"roles/viewer","members":["` + wifMember + `"]}]}}`
 	setPol := httptest.NewRequest(http.MethodPost, "/v3/projects/"+project+":setIamPolicy", strings.NewReader(pol))
 	setPol.Header.Set("Authorization", rootAuth)
 	setPol.Header.Set("Content-Type", "application/json")

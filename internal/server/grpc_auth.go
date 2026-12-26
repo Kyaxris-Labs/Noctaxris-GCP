@@ -33,7 +33,7 @@ func (s *Server) authenticateGRPC(ctx context.Context) (context.Context, error) 
 	}
 	p, err := s.authn.AuthenticateToken(token)
 	if err != nil {
-		if errors.Is(err, authn.ErrUnauthenticated) {
+		if errors.Is(err, authn.ErrUnauthenticated) || errors.Is(err, authn.ErrInvalidToken) {
 			return ctx, status.Error(codes.Unauthenticated, "Request had invalid authentication credentials.")
 		}
 		return ctx, status.Errorf(codes.Internal, "authenticate: %v", err)

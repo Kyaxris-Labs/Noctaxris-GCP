@@ -77,6 +77,10 @@ func cryptoKeyName(project, location, keyRing, cryptoKey string) string {
 	return fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s", project, location, keyRing, cryptoKey)
 }
 
+func keyRingName(project, location, keyRing string) string {
+	return fmt.Sprintf("projects/%s/locations/%s/keyRings/%s", project, location, keyRing)
+}
+
 var errDenied = fmt.Errorf("permission denied")
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -97,7 +101,27 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, p authn.Princ
 	case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "keyRings":
 		s.listKeyRings(w, r, p, project, location)
 	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "keyRings":
-		s.getKeyRing(w, r, p, project, location, parts[1])
+		ring, action := splitAction(parts[1])
+		switch action {
+		case "getIamPolicy":
+			s.getKeyRingIamPolicy(w, r, p, project, location, ring)
+		case "":
+			s.getKeyRing(w, r, p, project, location, parts[1])
+		default:
+			gcperrors.NotFound(w, "unknown KMS method")
+		}
+	case r.Method == http.MethodPost && len(parts) == 2 && parts[0] == "keyRings":
+		ring, action := splitAction(parts[1])
+		switch action {
+		case "getIamPolicy":
+			s.getKeyRingIamPolicy(w, r, p, project, location, ring)
+		case "setIamPolicy":
+			s.setKeyRingIamPolicy(w, r, p, project, location, ring)
+		case "testIamPermissions":
+			s.testKeyRingIamPermissions(w, r, p, project, location, ring)
+		default:
+			gcperrors.NotFound(w, "unknown KMS method")
+		}
 	case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "keyRings" && parts[2] == "cryptoKeys":
 		s.createCryptoKey(w, r, p, project, location, parts[1])
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "keyRings" && parts[2] == "cryptoKeys":
@@ -132,6 +156,8 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, p authn.Princ
 			s.getIamPolicy(w, r, p, project, location, parts[1], key)
 		case "setIamPolicy":
 			s.setIamPolicy(w, r, p, project, location, parts[1], key)
+		case "testIamPermissions":
+			s.testKeyIamPermissions(w, r, p, project, location, parts[1], key)
 		default:
 			gcperrors.NotFound(w, "unknown KMS method")
 		}
@@ -152,7 +178,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, p authn.Princ
 			gcperrors.NotFound(w, "unknown KMS method")
 		}
 	default:
-		gcperrors.NotFound(w, "unknown KMS path")
+		gcperrors.NotFound(w, "Requested entity was not found.")
 	}
 }
 
@@ -200,11 +226,11 @@ func (s *Service) createKeyRing(w http.ResponseWriter, r *http.Request, p authn.
 }
 
 func (s *Service) getKeyRing(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing string) {
-	if err := s.require(p, "cloudkms.keyRings.get", project); err != nil {
+	name := keyRingName(project, location, keyRing)
+	if err := s.requireAny(p, "cloudkms.keyRings.get", name, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
-	name := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s", project, location, keyRing)
 	kr, ok, err := s.Store.GetKMSKeyRing(name)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -235,7 +261,8 @@ func (s *Service) listKeyRings(w http.ResponseWriter, _ *http.Request, p authn.P
 }
 
 func (s *Service) createCryptoKey(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing string) {
-	if err := s.require(p, "cloudkms.cryptoKeys.create", project); err != nil {
+	krName := keyRingName(project, location, keyRing)
+	if err := s.requireAny(p, "cloudkms.cryptoKeys.create", krName, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
@@ -279,7 +306,6 @@ func (s *Service) createCryptoKey(w http.ResponseWriter, r *http.Request, p auth
 		gcperrors.InvalidArgument(w, "supported purposes: ENCRYPT_DECRYPT, ASYMMETRIC_SIGN")
 		return
 	}
-	krName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s", project, location, keyRing)
 	if _, ok, err := s.Store.GetKMSKeyRing(krName); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -390,11 +416,11 @@ func (s *Service) getCryptoKey(w http.ResponseWriter, _ *http.Request, p authn.P
 }
 
 func (s *Service) updateCryptoKey(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
-	if err := s.require(p, "cloudkms.cryptoKeys.update", project); err != nil {
+	name := cryptoKeyName(project, location, keyRing, cryptoKey)
+	if err := s.requireAny(p, "cloudkms.cryptoKeys.update", name, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
-	name := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s", project, location, keyRing, cryptoKey)
 	k, ok, err := s.Store.GetKMSCryptoKey(name)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -436,29 +462,84 @@ func (s *Service) updateCryptoKey(w http.ResponseWriter, r *http.Request, p auth
 }
 
 func (s *Service) listCryptoKeys(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing string) {
-	if err := s.require(p, "cloudkms.cryptoKeys.list", project); err != nil {
+	krName := keyRingName(project, location, keyRing)
+	if err := s.requireAny(p, "cloudkms.cryptoKeys.list", krName, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
-	krName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s", project, location, keyRing)
 	list, err := s.Store.ListKMSCryptoKeys(krName)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
 	items := make([]map[string]any, 0, len(list))
-	for _, k := range list {
-		items = append(items, cryptoKeyResource(k.Name, k.Purpose, k.Algorithm, k.LabelsJSON, k.CreatedAt, "", "", ""))
+	for i := range list {
+		k := list[i]
+		primaryName, primaryState, primaryCreate := "", "", ""
+		if primary, pok, err := s.Store.PrimaryKMSKeyVersion(k.Name); err == nil && pok {
+			primaryName, primaryState, primaryCreate = primary.Name, primary.State, primary.CreatedAt
+		}
+		items = append(items, cryptoKeyResource(k.Name, k.Purpose, k.Algorithm, k.LabelsJSON, k.CreatedAt, primaryName, primaryState, primaryCreate))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cryptoKeys": items})
 }
 
-func (s *Service) getIamPolicy(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
-	if err := s.require(p, "cloudkms.cryptoKeys.getIamPolicy", project); err != nil {
+func (s *Service) getKeyRingIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing string) {
+	name := keyRingName(project, location, keyRing)
+	if err := s.requireAny(p, "cloudkms.keyRings.getIamPolicy", name, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
-	name := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s", project, location, keyRing, cryptoKey)
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
+		return
+	}
+	if _, ok, err := s.Store.GetKMSKeyRing(name); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "KeyRing not found")
+		return
+	}
+	s.writeIamPolicy(w, name)
+}
+
+func (s *Service) setKeyRingIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing string) {
+	name := keyRingName(project, location, keyRing)
+	if err := s.requireAny(p, "cloudkms.keyRings.setIamPolicy", name, "projects/"+project); err != nil {
+		writeAuthzErr(w, err)
+		return
+	}
+	if _, ok, err := s.Store.GetKMSKeyRing(name); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "KeyRing not found")
+		return
+	}
+	s.setIamPolicyOnResource(w, r, p, name)
+}
+
+func (s *Service) testKeyRingIamPermissions(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing string) {
+	name := keyRingName(project, location, keyRing)
+	_, exists, err := s.Store.GetKMSKeyRing(name)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	s.testIamPermissionsOnResource(w, r, p, project, name, exists)
+}
+
+func (s *Service) getIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
+	name := cryptoKeyName(project, location, keyRing, cryptoKey)
+	if err := s.requireAny(p, "cloudkms.cryptoKeys.getIamPolicy", name, "projects/"+project); err != nil {
+		writeAuthzErr(w, err)
+		return
+	}
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
+		return
+	}
 	if _, ok, err := s.Store.GetKMSCryptoKey(name); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -466,6 +547,36 @@ func (s *Service) getIamPolicy(w http.ResponseWriter, _ *http.Request, p authn.P
 		gcperrors.NotFound(w, "CryptoKey not found")
 		return
 	}
+	s.writeIamPolicy(w, name)
+}
+
+func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
+	name := cryptoKeyName(project, location, keyRing, cryptoKey)
+	if err := s.requireAny(p, "cloudkms.cryptoKeys.setIamPolicy", name, "projects/"+project); err != nil {
+		writeAuthzErr(w, err)
+		return
+	}
+	if _, ok, err := s.Store.GetKMSCryptoKey(name); err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	} else if !ok {
+		gcperrors.NotFound(w, "CryptoKey not found")
+		return
+	}
+	s.setIamPolicyOnResource(w, r, p, name)
+}
+
+func (s *Service) testKeyIamPermissions(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
+	name := cryptoKeyName(project, location, keyRing, cryptoKey)
+	_, exists, err := s.Store.GetKMSCryptoKey(name)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	s.testIamPermissionsOnResource(w, r, p, project, name, exists)
+}
+
+func (s *Service) writeIamPolicy(w http.ResponseWriter, name string) {
 	raw, found, err := s.Store.GetIAMPolicyJSON(name)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -480,19 +591,7 @@ func (s *Service) getIamPolicy(w http.ResponseWriter, _ *http.Request, p authn.P
 	_, _ = w.Write(raw)
 }
 
-func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
-	if err := s.require(p, "cloudkms.cryptoKeys.setIamPolicy", project); err != nil {
-		writeAuthzErr(w, err)
-		return
-	}
-	name := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s", project, location, keyRing, cryptoKey)
-	if _, ok, err := s.Store.GetKMSCryptoKey(name); err != nil {
-		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
-		return
-	} else if !ok {
-		gcperrors.NotFound(w, "CryptoKey not found")
-		return
-	}
+func (s *Service) setIamPolicyOnResource(w http.ResponseWriter, r *http.Request, p authn.Principal, name string) {
 	var req struct {
 		Policy *authz.Policy `json:"policy"`
 	}
@@ -512,10 +611,43 @@ func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.P
 		return
 	}
 	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, *req.Policy)
+	restlab.WriteStoredPolicy(w, s.Store, name)
+}
+
+func (s *Service) testIamPermissionsOnResource(w http.ResponseWriter, r *http.Request, p authn.Principal, project, resource string, exists bool) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		gcperrors.InvalidArgument(w, "unable to read body")
+		return
+	}
+	var req struct {
+		Permissions []string `json:"permissions"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			gcperrors.InvalidArgument(w, "invalid testIamPermissions body")
+			return
+		}
+	}
+	if !exists {
+		writeJSON(w, http.StatusOK, map[string]any{"permissions": []string{}})
+		return
+	}
+	granted, err := s.Authz.TestIamPermissionsAny(p.Email, p.IsRoot, []string{resource, "projects/" + project}, req.Permissions)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if granted == nil {
+		granted = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"permissions": granted})
 }
 
 func (s *Service) encrypt(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, keyRing, cryptoKey, version string) {
@@ -665,10 +797,8 @@ func (s *Service) decrypt(w http.ResponseWriter, r *http.Request, p authn.Princi
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"plaintext":               base64.StdEncoding.EncodeToString(plain),
-		"plaintextCrc32c":         crc32cString(plain),
-		"verifiedPlaintextCrc32c": true,
-		"verifiedAdditionalAuthenticatedDataCrc32c": true,
+		"plaintext":       base64.StdEncoding.EncodeToString(plain),
+		"plaintextCrc32c": crc32cString(plain),
 	})
 }
 
@@ -827,12 +957,12 @@ func (s *Service) asymmetricSign(w http.ResponseWriter, r *http.Request, p authn
 }
 
 func (s *Service) destroyVersion(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing, cryptoKey, version string) {
-	if err := s.require(p, "cloudkms.cryptoKeyVersions.destroy", project); err != nil {
+	verName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s/cryptoKeyVersions/%s",
+		project, location, keyRing, cryptoKey, version)
+	if err := s.requireAny(p, "cloudkms.cryptoKeyVersions.destroy", verName, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
-	verName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s/cryptoKeyVersions/%s",
-		project, location, keyRing, cryptoKey, version)
 	v, ok, err := s.Store.DestroyKMSKeyVersion(verName)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -848,12 +978,12 @@ func (s *Service) destroyVersion(w http.ResponseWriter, _ *http.Request, p authn
 }
 
 func (s *Service) restoreVersion(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing, cryptoKey, version string) {
-	if err := s.require(p, "cloudkms.cryptoKeyVersions.restore", project); err != nil {
+	verName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s/cryptoKeyVersions/%s",
+		project, location, keyRing, cryptoKey, version)
+	if err := s.requireAny(p, "cloudkms.cryptoKeyVersions.restore", verName, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
-	verName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s/cryptoKeyVersions/%s",
-		project, location, keyRing, cryptoKey, version)
 	v, ok, err := s.Store.RestoreKMSKeyVersion(verName)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -869,11 +999,11 @@ func (s *Service) restoreVersion(w http.ResponseWriter, _ *http.Request, p authn
 }
 
 func (s *Service) listKeyVersions(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing, cryptoKey string) {
-	if err := s.require(p, "cloudkms.cryptoKeyVersions.list", project); err != nil {
+	keyName := cryptoKeyName(project, location, keyRing, cryptoKey)
+	if err := s.requireAny(p, "cloudkms.cryptoKeyVersions.list", keyName, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
-	keyName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s", project, location, keyRing, cryptoKey)
 	if _, ok, err := s.Store.GetKMSCryptoKey(keyName); err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
@@ -896,12 +1026,12 @@ func (s *Service) listKeyVersions(w http.ResponseWriter, _ *http.Request, p auth
 }
 
 func (s *Service) getKeyVersion(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, keyRing, cryptoKey, version string) {
-	if err := s.require(p, "cloudkms.cryptoKeyVersions.get", project); err != nil {
+	verName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s/cryptoKeyVersions/%s",
+		project, location, keyRing, cryptoKey, version)
+	if err := s.requireAny(p, "cloudkms.cryptoKeyVersions.get", verName, "projects/"+project); err != nil {
 		writeAuthzErr(w, err)
 		return
 	}
-	verName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s/cryptoKeys/%s/cryptoKeyVersions/%s",
-		project, location, keyRing, cryptoKey, version)
 	v, ok, err := s.Store.GetKMSKeyVersion(verName)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -972,6 +1102,38 @@ func aesGCMEncrypt(key, plaintext, aad []byte) ([]byte, error) {
 		return nil, err
 	}
 	return aead.Seal(nonce, nonce, plaintext, aad), nil
+}
+
+// DecryptSymmetricWithStore decrypts a symmetric Cloud KMS ciphertext payload
+// using the primary key version. It is shared with Cloud Build inline secrets.
+func DecryptSymmetricWithStore(st *store.Store, keyName, ciphertextB64, aadB64 string) ([]byte, error) {
+	if st == nil {
+		return nil, fmt.Errorf("kms store required")
+	}
+	ct, err := decodeLabBase64(ciphertextB64)
+	if err != nil {
+		return nil, fmt.Errorf("ciphertext must be base64")
+	}
+	aad, err := decodeOptionalAAD(aadB64)
+	if err != nil {
+		return nil, fmt.Errorf("additionalAuthenticatedData must be base64")
+	}
+	verName := strings.TrimSpace(keyName) + "/cryptoKeyVersions/1"
+	v, ok, err := st.GetKMSKeyVersion(verName)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("CryptoKeyVersion not found")
+	}
+	if v.State == store.KMSStateDestroyed {
+		return nil, fmt.Errorf("crypto key version is DESTROYED")
+	}
+	material, err := st.Unseal(v.KeyMaterialCiphertext)
+	if err != nil {
+		return nil, err
+	}
+	return aesGCMDecrypt(material, ct, aad)
 }
 
 func aesGCMDecrypt(key, ciphertext, aad []byte) ([]byte, error) {

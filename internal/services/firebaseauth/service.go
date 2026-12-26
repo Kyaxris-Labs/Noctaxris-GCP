@@ -3,6 +3,7 @@ package firebaseauth
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -54,6 +55,8 @@ func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 
 	mux.HandleFunc("GET /identitytoolkit.googleapis.com/v2/projects/{project}/config", s.wrap(principalFrom, s.getIdentityPlatformConfig))
 	mux.HandleFunc("PATCH /identitytoolkit.googleapis.com/v2/projects/{project}/config", s.wrap(principalFrom, s.patchIdentityPlatformConfig))
+
+	mux.HandleFunc("POST /securetoken.googleapis.com/v1/token", s.wrapOptional(principalFrom, s.secureTokenExchange))
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, p authn.Principal)
@@ -268,6 +271,15 @@ func (s *Service) signUp(w http.ResponseWriter, r *http.Request, _ authn.Princip
 		gcperrors.InvalidArgument(w, "email and password are required")
 		return
 	}
+	body.Email = strings.ToLower(strings.TrimSpace(body.Email))
+	if !validIdentityEmail(body.Email) {
+		gcperrors.InvalidArgument(w, "INVALID_EMAIL")
+		return
+	}
+	if len(body.Password) < 6 {
+		gcperrors.InvalidArgument(w, "WEAK_PASSWORD : Password should be at least 6 characters")
+		return
+	}
 	project := s.projectFromBody(r, body.TargetProjectID)
 	if body.TenantID == "" {
 		cfg, _, err := s.Store.GetIdentityPlatformConfig(project)
@@ -449,6 +461,7 @@ func (s *Service) sendOobCode(w http.ResponseWriter, r *http.Request, _ authn.Pr
 		RequestType     string `json:"requestType"`
 		Email           string `json:"email"`
 		TargetProjectID string `json:"targetProjectId"`
+		ReturnOobLink   bool   `json:"returnOobLink"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		gcperrors.InvalidArgument(w, "invalid JSON body")
@@ -479,10 +492,77 @@ func (s *Service) sendOobCode(w http.ResponseWriter, r *http.Request, _ authn.Pr
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"email":       body.Email,
 		"requestType": body.RequestType,
-		"oobCode":     code, // lab theatre: returned so tests can complete reset without mail
+	}
+	if body.ReturnOobLink {
+		out["oobCode"] = code
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// validIdentityEmail applies the client-side email format required by Identity Toolkit.
+func validIdentityEmail(email string) bool {
+	email = strings.TrimSpace(email)
+	at := strings.LastIndexByte(email, '@')
+	if at <= 0 || at == len(email)-1 || strings.Count(email, "@") != 1 {
+		return false
+	}
+	if strings.ContainsAny(email, " \t\r\n<>") {
+		return false
+	}
+	domain := email[at+1:]
+	dot := strings.LastIndexByte(domain, '.')
+	return dot > 0 && dot < len(domain)-1
+}
+
+func (s *Service) secureTokenExchange(w http.ResponseWriter, r *http.Request, _ authn.Principal) {
+	var grantType, refreshToken string
+	if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		var body struct {
+			GrantType    string `json:"grant_type"`
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+			gcperrors.InvalidArgument(w, "invalid JSON body")
+			return
+		}
+		grantType = body.GrantType
+		refreshToken = body.RefreshToken
+	} else {
+		_ = r.ParseForm()
+		grantType = r.Form.Get("grant_type")
+		refreshToken = r.Form.Get("refresh_token")
+	}
+	if grantType != "refresh_token" {
+		gcperrors.InvalidArgument(w, "INVALID_GRANT_TYPE")
+		return
+	}
+	const prefix = "lab-refresh-"
+	if !strings.HasPrefix(refreshToken, prefix) {
+		gcperrors.InvalidArgument(w, "INVALID_REFRESH_TOKEN")
+		return
+	}
+	localID := strings.TrimPrefix(refreshToken, prefix)
+	u, ok, err := s.Store.GetFirebaseUserByLocalID(localID)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if !ok || u.Disabled {
+		gcperrors.InvalidArgument(w, "INVALID_REFRESH_TOKEN")
+		return
+	}
+	idToken := mintIDToken(u)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":  idToken,
+		"id_token":      idToken,
+		"refresh_token": refreshToken,
+		"expires_in":    "3600",
+		"token_type":    "Bearer",
+		"user_id":       u.LocalID,
+		"project_id":    u.ProjectID,
 	})
 }
 

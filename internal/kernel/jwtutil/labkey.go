@@ -30,6 +30,11 @@ func labOIDCKid() string {
 	return LabOIDCKidForStrip(strings.EqualFold(v, "1") || strings.EqualFold(v, "true"))
 }
 
+// LabOIDCKidForEnv returns the active lab OIDC key id, honoring NOCTAXRIS_GCP_STRIP_PRODUCT.
+func LabOIDCKidForEnv() string {
+	return labOIDCKid()
+}
+
 // labOIDCPrivateKeyPEM is a fixed in-process RSA key for lab OIDC / push tokens.
 const labOIDCPrivateKeyPEM = `-----BEGIN RSA PRIVATE KEY-----
 MIIEpAIBAAKCAQEAyZPcBwc0jZyoaEvE3Irp0Aaismc+PzVkz8J0viX7jIjSqA4r

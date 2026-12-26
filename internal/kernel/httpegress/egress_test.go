@@ -12,7 +12,7 @@ func TestValidateLabCatcherAndLocal(t *testing.T) {
 	ok := []string{
 		"http://127.0.0.1:4588" + httpegress.LabHTTPCatcherPath,
 		"http://127.0.0.1:4588" + httpegress.LabHTTPCatcherPath + "/x",
-		"http://203.0.113.10:14709/_lab/http-catcher/dynamic",
+		"http://203.0.113.10:18080/_lab/http-catcher/dynamic",
 		"https://example.test:443/_lab/http-catcher/dynamic",
 		"http://localhost:4588/v2/projects/p/locations/us/services/s:invoke",
 		"http://[::1]:4588/_noctaxris-gcp/health",

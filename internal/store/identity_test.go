@@ -44,7 +44,6 @@ func TestIdentityProjectAndPolicy(t *testing.T) {
 			Role:    "roles/viewer",
 			Members: []string{"serviceAccount:viewer@noctaxris-gcp-local.iam.gserviceaccount.com"},
 		}},
-		Etag: "etag-1",
 	}
 	if err := st.PutIAMPolicyJSON("projects/noctaxris-gcp-local", pol); err != nil {
 		t.Fatal(err)
@@ -199,10 +198,10 @@ func TestIdentitySoftDeleteUndeleteAndKeyPagination(t *testing.T) {
 		}
 		name := "projects/noctaxris-gcp-local/serviceAccounts/" + email + "/keys/k" + string(rune('a'+i))
 		if err := st.CreateServiceAccountKey(store.ServiceAccountKey{
-			Name:           name,
-			SAEmail:        email,
-			PrivateKeyData: sealed,
-			ValidAfterTime: "2020-01-01T00:00:00Z",
+			Name:            name,
+			SAEmail:         email,
+			PrivateKeyData:  sealed,
+			ValidAfterTime:  "2020-01-01T00:00:00Z",
 			ValidBeforeTime: "9999-12-31T23:59:59Z",
 		}); err != nil {
 			t.Fatal(err)

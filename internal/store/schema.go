@@ -68,6 +68,7 @@ CREATE TABLE IF NOT EXISTS buckets (
   retention_period_seconds INTEGER NOT NULL DEFAULT 0,
   retention_is_locked INTEGER NOT NULL DEFAULT 0,
   retention_effective_time TEXT NOT NULL DEFAULT '',
+  versioning_enabled INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL DEFAULT ''
 );
@@ -178,6 +179,7 @@ CREATE TABLE IF NOT EXISTS secret_versions (
   version_id TEXT NOT NULL,
   payload_ciphertext BLOB NOT NULL,
   state TEXT NOT NULL DEFAULT 'ENABLED',
+  destroy_time TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 

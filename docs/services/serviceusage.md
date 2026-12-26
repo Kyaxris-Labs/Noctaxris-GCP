@@ -18,7 +18,8 @@ for project services.
 Service names look like `storage.googleapis.com`. Resource names are
 `projects/{project}/services/{service}`.
 
-List accepts `filter=state:ENABLED` or `filter=state:DISABLED`.
+List accepts `filter=state:ENABLED` or `filter=state:DISABLED` and
+`pageSize` / `pageToken`, returning `nextPageToken` when more services remain.
 
 Batch enable / batch disable body: `{"serviceIds":["storage.googleapis.com",...]}`
 (max 20). The store update is atomic.

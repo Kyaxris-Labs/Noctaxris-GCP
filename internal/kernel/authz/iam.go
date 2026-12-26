@@ -15,6 +15,17 @@ type Policy struct {
 	Etag     string    `json:"etag,omitempty"`
 }
 
+// MarshalJSON serializes an empty policy binding list as [] instead of null,
+// matching Google IAM JSON policy responses.
+func (p Policy) MarshalJSON() ([]byte, error) {
+	type alias Policy
+	out := alias(p)
+	if out.Bindings == nil {
+		out.Bindings = []Binding{}
+	}
+	return json.Marshal(out)
+}
+
 // Binding maps a role to members.
 type Binding struct {
 	Role      string   `json:"role"`
@@ -135,9 +146,15 @@ func (e *Evaluator) conditionAllows(b Binding) bool {
 	return celutil.EvalRequestTime(b.Condition.Expression, now)
 }
 
-// resourcePolicyChain returns the resource then its project parent when nested.
+// resourcePolicyChain returns the resource, any modeled intermediate parent
+// (Cloud KMS keyRing for a cryptoKey/cryptoKeyVersion), and the project parent.
 func resourcePolicyChain(resource string) []string {
 	out := []string{resource}
+	for _, parent := range kmsResourceParents(resource) {
+		if parent != "" && parent != resource {
+			out = append(out, parent)
+		}
+	}
 	const prefix = "projects/"
 	if !strings.HasPrefix(resource, prefix) {
 		return out
@@ -146,10 +163,46 @@ func resourcePolicyChain(resource string) []string {
 	if i := strings.IndexByte(rest, '/'); i > 0 {
 		parent := prefix + rest[:i]
 		if parent != resource {
-			out = append(out, parent)
+			already := false
+			for _, existing := range out {
+				if existing == parent {
+					already = true
+					break
+				}
+			}
+			if !already {
+				out = append(out, parent)
+			}
 		}
 	}
 	return out
+}
+
+// kmsResourceParents returns Cloud KMS IAM parents between the resource and
+// its project. Cloud KMS grants on key rings are inherited by all keys in the
+// ring (and by their versions).
+func kmsResourceParents(resource string) []string {
+	parts := strings.Split(resource, "/")
+	if len(parts) < 6 || parts[0] != "projects" || parts[1] == "" ||
+		parts[2] != "locations" || parts[3] == "" ||
+		parts[4] != "keyRings" || parts[5] == "" {
+		return nil
+	}
+	ring := "projects/" + parts[1] + "/locations/" + parts[3] + "/keyRings/" + parts[5]
+	switch {
+	case len(parts) == 6:
+		return []string{ring}
+	case len(parts) == 8 && parts[6] == "cryptoKeys" && parts[7] != "":
+		key := ring + "/cryptoKeys/" + parts[7]
+		return []string{key, ring}
+	case len(parts) == 10 && parts[6] == "cryptoKeys" && parts[7] != "" &&
+		parts[8] == "cryptoKeyVersions" && parts[9] != "":
+		key := ring + "/cryptoKeys/" + parts[7]
+		version := key + "/cryptoKeyVersions/" + parts[9]
+		return []string{version, key, ring}
+	default:
+		return nil
+	}
 }
 
 const crmAncestryMaxDepth = 32
@@ -400,6 +453,11 @@ func (e *Evaluator) roleGrants(role, permission string) (bool, error) {
 		return serviceAccountAdminGrants(permission), nil
 	case "roles/iam.serviceAccountTokenCreator":
 		return tokenCreatorGrants(permission), nil
+	case "roles/iam.serviceAccountOpenIdTokenCreator":
+		return permission == "iam.serviceAccounts.getOpenIdToken", nil
+	case "roles/iam.workloadIdentityUser":
+		return permission == "iam.serviceAccounts.getAccessToken" ||
+			permission == "iam.serviceAccounts.getOpenIdToken", nil
 	case "roles/serviceusage.serviceUsageAdmin":
 		return strings.HasPrefix(permission, "serviceusage."), nil
 	case "roles/run.invoker":
@@ -425,20 +483,34 @@ func (e *Evaluator) roleGrants(role, permission string) (bool, error) {
 	case "roles/cloudkms.cryptoKeyEncrypterDecrypter":
 		return permission == "cloudkms.cryptoKeyVersions.useToEncrypt" ||
 			permission == "cloudkms.cryptoKeyVersions.useToDecrypt" ||
-			permission == "cloudkms.cryptoKeys.get", nil
+			permission == "cloudkms.locations.get" ||
+			permission == "cloudkms.locations.list", nil
 	case "roles/cloudkms.cryptoKeyEncrypter":
 		return permission == "cloudkms.cryptoKeyVersions.useToEncrypt" ||
-			permission == "cloudkms.cryptoKeys.get", nil
+			permission == "cloudkms.locations.get" ||
+			permission == "cloudkms.locations.list", nil
 	case "roles/cloudkms.cryptoKeyDecrypter":
 		return permission == "cloudkms.cryptoKeyVersions.useToDecrypt" ||
-			permission == "cloudkms.cryptoKeys.get", nil
-	case "roles/cloudkms.signer", "roles/cloudkms.signerVerifier":
+			permission == "cloudkms.locations.get" ||
+			permission == "cloudkms.locations.list", nil
+	case "roles/cloudkms.cryptoOperator":
+		return permission == "cloudkms.cryptoKeyVersions.useToEncrypt" ||
+			permission == "cloudkms.cryptoKeyVersions.useToDecrypt" ||
+			permission == "cloudkms.cryptoKeyVersions.useToSign" ||
+			permission == "cloudkms.cryptoKeyVersions.viewPublicKey", nil
+	case "roles/cloudkms.signer":
+		return permission == "cloudkms.cryptoKeyVersions.useToSign" ||
+			permission == "cloudkms.locations.get" ||
+			permission == "cloudkms.locations.list", nil
+	case "roles/cloudkms.signerVerifier":
 		return permission == "cloudkms.cryptoKeyVersions.useToSign" ||
 			permission == "cloudkms.cryptoKeyVersions.viewPublicKey" ||
-			permission == "cloudkms.cryptoKeys.get", nil
+			permission == "cloudkms.locations.get" ||
+			permission == "cloudkms.locations.list", nil
 	case "roles/cloudkms.publicKeyViewer":
 		return permission == "cloudkms.cryptoKeyVersions.viewPublicKey" ||
-			permission == "cloudkms.cryptoKeys.get", nil
+			permission == "cloudkms.locations.get" ||
+			permission == "cloudkms.locations.list", nil
 	default:
 		if isCustomRoleName(role) {
 			if e == nil || e.Roles == nil {
@@ -497,7 +569,7 @@ func tokenCreatorGrants(permission string) bool {
 		"iam.serviceAccounts.signJwt",
 		"iam.serviceAccounts.implicitDelegation",
 		"iam.serviceAccounts.generateAccessToken",
-		"iam.serviceAccounts.generateIdToken":
+		"iam.serviceAccounts.getOpenIdToken":
 		return true
 	default:
 		return false
@@ -721,16 +793,7 @@ func secretmanagerViewerGrants(permission string) bool {
 }
 
 func secretmanagerSecretAccessorGrants(permission string) bool {
-	switch permission {
-	case "secretmanager.versions.access",
-		"secretmanager.versions.get",
-		"secretmanager.versions.list",
-		"secretmanager.secrets.get",
-		"secretmanager.secrets.list":
-		return true
-	default:
-		return false
-	}
+	return permission == "secretmanager.versions.access"
 }
 
 func secretmanagerSecretVersionManagerGrants(permission string) bool {
@@ -758,6 +821,7 @@ func cloudkmsViewerGrants(permission string) bool {
 		"cloudkms.cryptoKeyVersions.get",
 		"cloudkms.cryptoKeyVersions.list",
 		"cloudkms.cryptoKeys.getIamPolicy",
+		"cloudkms.keyRings.getIamPolicy",
 		"cloudkms.locations.get",
 		"cloudkms.locations.list":
 		return true

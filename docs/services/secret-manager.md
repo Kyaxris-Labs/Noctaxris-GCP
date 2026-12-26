@@ -18,10 +18,10 @@ There is no official Go `*_EMULATOR_HOST` for Secret Manager; point clients with
 | CMEK | `customerManagedEncryption.kmsKeyName` stored; seal still uses process master key |
 | Rotation | `rotation.rotationPeriod` + `rotation.nextRotationTime` stored; optional `topics` |
 | rotateSecret (lab) | Custom REST `:rotateSecret` creates a new version (not an official RPC) |
-| Versions | AddVersion; Access including `latest`; List / Get |
-| List filter | `?filter=state:ENABLED` (or DISABLED / DESTROYED) |
+| Versions | AddVersion; Access including `latest` (payload includes `dataCrc32c`); List / Get; `etag` and `destroyTime` fields |
+| List filter | Versions: `?filter=state:ENABLED` (or DISABLED / DESTROYED); secrets: label/name filters and `pageSize` / `pageToken` pagination |
 | State | Enable / Disable / Destroy (destroyed Access refused) |
-| Per-secret IAM | getIamPolicy / setIamPolicy / testIamPermissions (REST + gRPC) |
+| Per-secret IAM | getIamPolicy / setIamPolicy / testIamPermissions (REST + gRPC), etag concurrency |
 
 REST paths (project-scoped):
 
@@ -30,12 +30,16 @@ REST paths (project-scoped):
 - `POST /v1/projects/{project}/secrets/{secret}:addVersion`
 - `POST /v1/projects/{project}/secrets/{secret}:rotateSecret`
 - `POST .../secrets/{secret}:getIamPolicy|:setIamPolicy|:testIamPermissions`
-- `GET /v1/projects/{project}/secrets/{secret}/versions?filter=state:ENABLED`
-- `GET /v1/projects/{project}/secrets/{secret}/versions/{version}:access`
-- `POST .../versions/{version}:enable|disable|destroy`
+- `GET /v1/projects/{project}/secrets/{secret}/versions?filter=state:ENABLED` (`pageSize` / `pageToken`)
+- `GET /v1/projects/{project}/secrets/{secret}/versions/{version}:access` (payload includes `dataCrc32c`)
+- `POST .../versions/{version}:enable|disable|destroy` (`destroyTime` reported once destroyed)
 
 REST `:setIamPolicy` requires a top-level `policy` object; a body without
-`policy` returns HTTP 400 and leaves the stored policy unchanged.
+`policy` returns HTTP 400 and leaves the stored policy unchanged. Secrets and
+versions expose an `etag`; policy writes enforce etag concurrency and rotate
+the stored etag. Secret lists accept `pageSize` / `pageToken` and label/name
+filters; version lists reject a missing parent secret with 404 and support
+pagination.
 
 Create/patch accept official-shaped `rotation` (`nextRotationTime`,
 `rotationPeriod` Duration like `86400s`) and optional `topics[{name}]`. The lab
@@ -60,7 +64,7 @@ A lab RS256 OIDC bearer is accepted as the `email` claim, or `sub` when `email` 
 `POST /_noctaxris-gcp/lab/iamBindingAllowlist` (`NOCTAXRIS_GCP_LAB_STANDALONE`, root bearer) can limit new members on `projects/{project}/secrets/{id}`. Members already stored can be written again. REST and gRPC `setIamPolicy` both apply it. The root principal skips it.
 
 Predefined roles map to distinct permission sets: `roles/secretmanager.viewer`
-is metadata get/list only; `roles/secretmanager.secretAccessor` includes
+is metadata get/list only; `roles/secretmanager.secretAccessor` grants only
 `secretmanager.versions.access`; `roles/secretmanager.admin` covers
 `secretmanager.*`.
 

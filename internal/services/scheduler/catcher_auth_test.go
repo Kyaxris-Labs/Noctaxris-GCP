@@ -353,7 +353,6 @@ func TestSchedulerRunChecksActAsBeforeCatcherFire(t *testing.T) {
 			Role:    "roles/cloudscheduler.jobRunner",
 			Members: []string{"serviceAccount:" + runner},
 		}},
-		Etag: "ACAB",
 	}); err != nil {
 		t.Fatal(err)
 	}

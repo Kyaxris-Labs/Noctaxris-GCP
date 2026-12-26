@@ -77,4 +77,37 @@ func TestPrivatePoolNoPublicEgressDeniesWANAllowsLabGCS(t *testing.T) {
 	if got["status"] != "FAILURE" {
 		t.Fatalf("host.docker.internal non-lab port must fail: %#v", got)
 	}
+
+	meta := `{"steps":[{"name":"alpine:3.23","args":["curl","-H","Metadata-Flavor: Google","http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"]},{"name":"alpine:3.23","args":["curl","-H","Metadata-Flavor: Google","http://metadata/computeMetadata/v1/instance/service-accounts/default/email"]}],"options":{"pool":{"name":"` + poolName + `"}}}`
+	created = postBuild(t, mux, meta)
+	id, _ = created["id"].(string)
+	got = getBuild(t, mux, id)
+	if got["status"] != "SUCCESS" {
+		t.Fatalf("worker metadata server must be allowed in a no-public-egress pool: %#v", got)
+	}
+	if ran.Load() != 4 {
+		t.Fatalf("ExecuteStep ran %d times, want 4", ran.Load())
+	}
+
+	internal := `{"steps":[{"name":"alpine:3.23","args":["curl","http://host.docker.internal:8080/hooks/release/verify"]}],"options":{"pool":{"name":"` + poolName + `"}}}`
+	created = postBuild(t, mux, internal)
+	id, _ = created["id"].(string)
+	got = getBuild(t, mux, id)
+	if got["status"] != "SUCCESS" {
+		t.Fatalf("lab internal app port 8080 must be allowed in a no-public-egress pool: %#v", got)
+	}
+	if ran.Load() != 5 {
+		t.Fatalf("ExecuteStep ran %d times, want 5", ran.Load())
+	}
+
+	scope := `{"steps":[{"name":"alpine:3.23","script":"print('https://www.googleapis.com/auth/cloudkms')"}],"options":{"pool":{"name":"` + poolName + `"}}}`
+	created = postBuild(t, mux, scope)
+	id, _ = created["id"].(string)
+	got = getBuild(t, mux, id)
+	if got["status"] != "SUCCESS" {
+		t.Fatalf("OAuth scope identifier must not be treated as public egress: %#v", got)
+	}
+	if ran.Load() != 6 {
+		t.Fatalf("ExecuteStep ran %d times, want 6", ran.Load())
+	}
 }

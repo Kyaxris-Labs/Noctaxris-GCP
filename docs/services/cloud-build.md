@@ -9,13 +9,15 @@ SUCCESS by itself.
 
 | Mode | When | Behavior |
 |------|------|----------|
-| Nested | `NOCTAXRIS_GCP_DOCKER_HOST` set (Compose default) and step images pass `AllowImagePull` | `compute.Client.RunBuildStep` on TLS DinD. Host `docker.sock` / `unix://` / `npipe://` refused. ExtraHosts `host.docker.internal:host-gateway` when `NOCTAXRIS_GCP_INJECT_HOST_GATEWAY=1` (Compose default). |
+| Nested | `NOCTAXRIS_GCP_DOCKER_HOST` set (Compose default) and step images pass `AllowImagePull` | `compute.Client.RunBuildStep` on TLS DinD. Host `docker.sock` / `unix://` / `npipe://` refused. Steps join a private per-build Docker network with a metadata credential shim; ExtraHosts `host.docker.internal:host-gateway` when `NOCTAXRIS_GCP_INJECT_HOST_GATEWAY=1` (Compose default). |
 | Missing engine | `NOCTAXRIS_GCP_DOCKER_HOST` empty and no test-injected runner | Status stays `WORKING` with `statusDetail` `nested engine not configured`. Never `SUCCESS`. Cancel still works. |
-| Private pool `NO_PUBLIC_EGRESS` | `options.pool.name` set (default annotation `true` on pool create) | Step `args` / `env` / `script` http(s) URLs go through `httpegress.Validate`. Public WAN URLs fail the build. Loopback `:4588` and `host.docker.internal:4588` (in-emulator GCS / IAM Credentials) are allowed. Other ports on `host.docker.internal` are denied. |
+| Private pool `NO_PUBLIC_EGRESS` | `options.pool.name` set (default annotation `true` on pool create) | Step `args` / `env` / `script` http(s) URLs go through `httpegress.Validate`. Public WAN URLs fail the build. Loopback `:4588` and `host.docker.internal:4588` (in-emulator GCS / IAM Credentials) are allowed. Other ports on `host.docker.internal` are denied except lab-internal app port `8080`. Worker metadata URLs and OAuth scope identifiers such as `https://www.googleapis.com/auth/cloudkms` are not treated as public egress; the per-build metadata shim is reachable at `metadata.google.internal` and `metadata`. |
 
 Step images must be pinned lab bases (`alpine:3.23` and the other entries in
 `AllowImagePull`) or listed in
-`NOCTAXRIS_GCP_IMAGE_PULL_ALLOWLIST`. Unallowlisted images fail the step.
+`NOCTAXRIS_GCP_IMAGE_PULL_ALLOWLIST`. Unallowlisted images fail the step. An
+image already present in the engine is reused without a registry pull; only a
+missing image is pulled.
 
 A step's `entrypoint` string sets the nested container entrypoint when the step
 has no `script`; `args` are passed as the container command. Empty or
@@ -26,18 +28,22 @@ whitespace-only `entrypoint` is ignored. When `script` is present it runs via
 
 `listBuilds` and `getBuild` follow real Cloud Build IAM: any principal with
 `cloudbuild.builds.list` / `cloudbuild.builds.get` on the project sees every
-build in that project. There is no per-creator ACL. Create still records
+build in that project. List accepts `pageSize` / `pageToken` and returns
+`nextPageToken`. There is no per-creator ACL. Create still records
 `creator_email` and a lab `seed_visible` flag (root create or tag
 `noctaxris-seed-history`) for operators; those fields do not filter API list/get.
 
 ## Buffered logs
 
-Each build stores a default `logUrl` of
-`http://127.0.0.1:4588/v1/projects/{p}/builds/{id}/logs` (regional paths use
-`.../locations/{loc}/builds/{id}/logs`). Real GCP `logUrl` points at Cloud
-Logging / Console; the emulator serves buffered step stdout at that path instead
-(`GET` with `cloudbuild.builds.get`, `text/plain`). The runner appends a short
-per-step header and stdout; secret env values are never written into the buffer.
+Each build stores a default `logUrl` pointing at the emulator buffered logs
+endpoint using the request `Host`: `http://<request-host>/v1/projects/{p}/builds/{id}/logs`
+(regional paths use `.../locations/{loc}/builds/{id}/logs`; an empty Host falls
+back to `127.0.0.1:4588`). Real Cloud Build returns a Google Cloud
+Console/Cloud Logging URL; the emulator substitutes its buffered logs endpoint
+instead (`GET` with `cloudbuild.builds.get`, `text/plain`). The runner appends a
+short per-step header and stdout; secret env values are never written into the
+buffer. Docker multiplex stream frame headers are stripped from every buffered
+frame, so the log body contains no stray framing bytes between writes.
 
 ## Nested step identity
 
@@ -47,10 +53,40 @@ Each nested step runs as the build service account. The runner parses
 the project default Compute Engine SA
 (`{project}-compute@developer.gserviceaccount.com`). The SA row is ensured,
 then `labtoken.Mint` registers a Bearer in the same `access_tokens` table as
-IAM `generateAccessToken`. That token is set as
-`CLOUDSDK_AUTH_ACCESS_TOKEN` on the step env (overwriting a stale value so
-in-step `iamcredentials` calls authenticate as the builder). Operator root
+IAM `generateAccessToken`. Operator root
 `NOCTAXRIS_GCP_ROOT_ACCESS_TOKEN` is never injected.
+
+Real Cloud Build attaches step containers to a `cloudbuild` network with an ADC
+metadata endpoint. The emulator mirrors that with an isolated per-build Docker
+network and a metadata shim reachable at `metadata.google.internal` and
+`metadata` on port 80. Requests require `Metadata-Flavor: Google`; the shim
+serves `/computeMetadata/v1/project/project-id`,
+`/project/numeric-project-id`, `/instance/service-accounts/default/token` as
+`{"access_token":"...","expires_in":3600,"token_type":"Bearer"}`,
+`/instance/service-accounts/default/{email,scopes}`,
+service-account listing/profile paths, and
+`/instance/service-accounts/default/identity?audience=...&format=standard|full`
+(optionally `licenses=TRUE` with `format=full`). Missing `Metadata-Flavor` or a
+request carrying `X-Forwarded-For` returns HTTP 403. The token is the same
+build-SA token, scoped to that build network; the shim has no host port and is
+removed with the network after the build.
+
+The per-build identity endpoint returns a lab-signed RS256 OIDC ID token
+(`iss=https://accounts.google.com`, `sub`/`azp` service-account unique ID,
+requested audience, one-hour lifetime; standard format includes `email` and
+`email_verified`, full format adds `google.compute_engine` project/instance
+claims). It follows Cloud Build's documented ID token requirements: the build
+must name an explicit `serviceAccount` (the default service account is
+unsupported) and that service account must hold
+`iam.serviceAccounts.getOpenIdToken` (for example via
+`roles/iam.serviceAccountOpenIdTokenCreator`); otherwise the shim returns HTTP
+403. The token verifies with the lab OIDC JWKS, not Google's production
+certificate endpoint. See [IAM](iam.md) for IAM Credentials `generateIdToken`.
+
+For emulator compatibility, the runner also sets `CLOUDSDK_AUTH_ACCESS_TOKEN`
+on the step env (overwriting a stale value so in-code `gcloud` calls authenticate
+as the builder without metadata discovery). That env var is an emulator shim,
+not real Cloud Build behavior; real Cloud Build relies on ADC/metadata.
 
 Build `availableSecrets.secretManager` entries (`versionName` + `env`) map
 Secret Manager versions to env names, matching real Cloud Build. A step receives
@@ -58,14 +94,21 @@ a secret only when it lists that name in `secretEnv`. Resolution runs as the
 build service account and requires `secretmanager.versions.access` on the secret
 resource. Missing bindings, missing `secretEnv` names, or IAM deny fail the
 build. `availableSecrets` alone does not inject into steps that omit `secretEnv`.
+`availableSecrets.inline` entries (`kmsKeyName` + `envMap`) decrypt their
+KMS-wrapped values through the stored symmetric key; decryption failures fail
+the build. Steps execute with working directory `/workspace`.
 
 When host-gateway inject is on, the step also gets gcloud endpoint overrides
 pointing at `http://host.docker.internal:4588/`
 (`CLOUDSDK_API_ENDPOINT_OVERRIDES_IAMCREDENTIALS`,
 `CLOUDSDK_API_ENDPOINT_OVERRIDES_IAM`, `CLOUDSDK_API_ENDPOINT_OVERRIDES_STORAGE`)
-and `STORAGE_EMULATOR_HOST=host.docker.internal:4588`. IAM Credentials stays
-on the existing mux: `POST /iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{email}:generateAccessToken`
-and `POST /v1/projects/-/serviceAccounts/{email}:generateAccessToken`. Go
+and `STORAGE_EMULATOR_HOST=host.docker.internal:4588`. These overrides are also
+emulator compatibility wiring; real Cloud Build steps use normal Google API
+endpoints and ADC. IAM Credentials stays on the existing mux:
+`POST /iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{email}:generateAccessToken`
+(or `:generateIdToken`) and
+`POST /v1/projects/-/serviceAccounts/{email}:generateAccessToken`
+(or `:generateIdToken`). Go
 leaves `NOCTAXRIS_GCP_INJECT_HOST_GATEWAY` off so unit tests get nil ExtraHosts.
 Default Compose sets `${NOCTAXRIS_GCP_INJECT_HOST_GATEWAY:-1}`. Overlay
 `compose.lab-host-gateway.yaml` pins `1`. Cloud Run nested one-shot stays
@@ -152,10 +195,12 @@ and denies the open internet unless
 - Missing nested engine never yields `SUCCESS`
 - Nested step images are allowlisted only (no arbitrary `gcr.io/cloud-builders/*` pull unless listed)
 - Host `docker.sock` is never mounted
-- Nested steps get a minted build-SA `CLOUDSDK_AUTH_ACCESS_TOKEN`, not the operator root token
+- Nested steps get a minted build-SA `CLOUDSDK_AUTH_ACCESS_TOKEN`, not the operator root token; that env token and the endpoint overrides are emulator shims alongside the metadata credential path
+- The per-build metadata shim serves access tokens, metadata, and lab-key-signed OIDC ID tokens (`/identity`), but identity requires an explicit build service account with `iam.serviceAccounts.getOpenIdToken`; tokens are not signed by Google production keys
 - `:run` does not check out SCM; it creates a WORKING build and runs the same step path
-- Logs URL points at buffered `GET .../builds/{id}/logs`; there is no live stream
+- Logs URL points at buffered `GET .../builds/{id}/logs` using the request Host instead of a Cloud Console URL; there is no live stream
 - Regional create shares the path with Eventarc (body-shape dispatch); list merges both inventories when authorized
+- `availableSecrets.inline` decrypts KMS-wrapped values through the stored symmetric key; missing `projectNumber` in build JSON falls back to the lab project number; steps run with working directory `/workspace`
 
 ## Deferred depth
 

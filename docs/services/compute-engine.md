@@ -107,14 +107,14 @@ Seeded Service Usage: `compute.googleapis.com`.
 - Images are a fixed canned set (no import/create/delete)
 - Insert/delete/stop/start/reset return completed Operations; zone/region/global Operations.get return `status: DONE` theatre (no async queue)
 - Firewall `:validate` evaluates one rule only (no priority chain across rules)
-- No guest metadata server (`metadata.google.internal`) yet
+- No per-VM guest metadata server (`metadata.google.internal`) yet; the shared listener's `/computeMetadata/v1` theatre is described in [cloud-run.md](cloud-run.md)
 
 ## Deferred depth
 
 - Snapshots, custom image import, MIGs, backend services
 - Async operation progress / list Operations
 - Private Google Access / Cloud NAT / routes CRUD depth
-- Instance metadata server path theatre
+- Per-instance metadata server bindings
 
 ## Verification / CLI smoke
 

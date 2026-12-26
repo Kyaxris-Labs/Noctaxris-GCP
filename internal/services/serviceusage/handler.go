@@ -10,6 +10,7 @@ import (
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authz"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/restlab"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 )
 
@@ -74,11 +75,21 @@ func (h *Handler) listServices(w http.ResponseWriter, r *http.Request) {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
+	offset, limit, perr := restlab.ParsePageParams(r, 50, 200)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	services := make([]map[string]any, 0, len(list))
 	for _, u := range list {
 		services = append(services, serviceJSON(u))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"services": services})
+	page, next := restlab.PageSlice(services, offset, limit)
+	out := map[string]any{"services": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) getService(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +159,7 @@ func (h *Handler) servicesCollectionGet(w http.ResponseWriter, r *http.Request) 
 	projectID := r.PathValue("project")
 	col, action := splitColonAction(r.PathValue("servicesCol"))
 	if col != "services" || action != "batchGet" {
-		gcperrors.InvalidArgument(w, "expected services:batchGet")
+		gcperrors.NotFound(w, "Requested entity was not found.")
 		return
 	}
 	h.batchGet(w, r, projectID)
@@ -158,7 +169,7 @@ func (h *Handler) servicesCollectionPost(w http.ResponseWriter, r *http.Request)
 	projectID := r.PathValue("project")
 	col, action := splitColonAction(r.PathValue("servicesCol"))
 	if col != "services" || action == "" {
-		gcperrors.InvalidArgument(w, "expected services:batchEnable|batchDisable|batchGet")
+		gcperrors.NotFound(w, "Requested entity was not found.")
 		return
 	}
 	switch action {
@@ -170,7 +181,7 @@ func (h *Handler) servicesCollectionPost(w http.ResponseWriter, r *http.Request)
 		// Accept POST body {"names":[...]} in addition to official GET + query.
 		h.batchGet(w, r, projectID)
 	default:
-		gcperrors.InvalidArgument(w, "unknown services collection method")
+		gcperrors.NotFound(w, "Requested entity was not found.")
 	}
 }
 

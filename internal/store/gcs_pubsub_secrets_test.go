@@ -120,7 +120,7 @@ func TestGCSComposeCopyPatchIAM(t *testing.T) {
 		t.Fatalf("patch = %#v", patched)
 	}
 	loc := "EU"
-	b, err := st.PatchBucket("lab-bucket", &loc, nil, &map[string]string{"env": "lab"}, nil)
+	b, err := st.PatchBucket("lab-bucket", &loc, nil, &map[string]string{"env": "lab"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,6 @@ func TestSecretReplicationCMEKAndVersionFilter(t *testing.T) {
 	}
 }
 
-
 func TestPubSubDeadLetterAndExactlyOnce(t *testing.T) {
 	st := openTestStore(t)
 	topic := "projects/noctaxris-gcp-local/topics/main"
@@ -480,7 +479,7 @@ func TestGCSRetentionEnforce(t *testing.T) {
 	}
 	_, err := st.PatchBucket("retain-bucket", nil, nil, nil, &store.BucketRetentionPolicy{
 		RetentionPeriodSeconds: 3600,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,20 +514,20 @@ func TestGCSRetentionEnforce(t *testing.T) {
 	_, err = st.PatchBucket("retain-bucket", nil, nil, nil, &store.BucketRetentionPolicy{
 		RetentionPeriodSeconds: 3600,
 		IsLocked:               true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = st.PatchBucket("retain-bucket", nil, nil, nil, &store.BucketRetentionPolicy{
 		RetentionPeriodSeconds: 60,
-	})
+	}, nil)
 	if err != store.ErrRetentionPolicyLocked {
 		t.Fatalf("shorten locked: err=%v", err)
 	}
 	_, err = st.PatchBucket("retain-bucket", nil, nil, nil, &store.BucketRetentionPolicy{
 		RetentionPeriodSeconds: 7200,
 		IsLocked:               true,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("lengthen locked: %v", err)
 	}
@@ -537,4 +536,3 @@ func TestGCSRetentionEnforce(t *testing.T) {
 		t.Fatalf("after lengthen = %#v ok=%v err=%v", got, ok, err)
 	}
 }
-

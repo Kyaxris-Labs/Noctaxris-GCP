@@ -26,6 +26,7 @@ type Bucket struct {
 	RetentionPeriodSeconds int64
 	RetentionIsLocked      bool
 	RetentionEffectiveTime string
+	VersioningEnabled      bool
 	CreatedAt              string
 	UpdatedAt              string
 }
@@ -114,15 +115,15 @@ func (s *Store) CreateBucket(name, projectID, location, storageClass string) (*B
 func (s *Store) GetBucket(name string) (*Bucket, bool, error) {
 	var b Bucket
 	var labelsJSON string
-	var locked int
+	var locked, versioning int
 	err := s.db.QueryRow(
 		`SELECT name, project_id, location, storage_class, COALESCE(labels_json, '{}'), COALESCE(metageneration, 1),
 		 COALESCE(retention_period_seconds, 0), COALESCE(retention_is_locked, 0), COALESCE(retention_effective_time, ''),
-		 created_at, COALESCE(updated_at, '')
+		 COALESCE(versioning_enabled, 0), created_at, COALESCE(updated_at, '')
 		 FROM buckets WHERE name = ?`,
 		name,
 	).Scan(&b.Name, &b.ProjectID, &b.Location, &b.StorageClass, &labelsJSON, &b.Metageneration,
-		&b.RetentionPeriodSeconds, &locked, &b.RetentionEffectiveTime, &b.CreatedAt, &b.UpdatedAt)
+		&b.RetentionPeriodSeconds, &locked, &b.RetentionEffectiveTime, &versioning, &b.CreatedAt, &b.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -130,6 +131,7 @@ func (s *Store) GetBucket(name string) (*Bucket, bool, error) {
 		return nil, false, err
 	}
 	b.RetentionIsLocked = locked != 0
+	b.VersioningEnabled = versioning != 0
 	b.Labels = decodeStringMap(labelsJSON)
 	if b.UpdatedAt == "" {
 		b.UpdatedAt = b.CreatedAt
@@ -142,7 +144,7 @@ func (s *Store) ListBuckets(projectID string) ([]Bucket, error) {
 	rows, err := s.db.Query(
 		`SELECT name, project_id, location, storage_class, COALESCE(labels_json, '{}'), COALESCE(metageneration, 1),
 		 COALESCE(retention_period_seconds, 0), COALESCE(retention_is_locked, 0), COALESCE(retention_effective_time, ''),
-		 created_at, COALESCE(updated_at, '')
+		 COALESCE(versioning_enabled, 0), created_at, COALESCE(updated_at, '')
 		 FROM buckets WHERE project_id = ? ORDER BY name`,
 		projectID,
 	)
@@ -154,12 +156,13 @@ func (s *Store) ListBuckets(projectID string) ([]Bucket, error) {
 	for rows.Next() {
 		var b Bucket
 		var labelsJSON string
-		var locked int
+		var locked, versioning int
 		if err := rows.Scan(&b.Name, &b.ProjectID, &b.Location, &b.StorageClass, &labelsJSON, &b.Metageneration,
-			&b.RetentionPeriodSeconds, &locked, &b.RetentionEffectiveTime, &b.CreatedAt, &b.UpdatedAt); err != nil {
+			&b.RetentionPeriodSeconds, &locked, &b.RetentionEffectiveTime, &versioning, &b.CreatedAt, &b.UpdatedAt); err != nil {
 			return nil, err
 		}
 		b.RetentionIsLocked = locked != 0
+		b.VersioningEnabled = versioning != 0
 		b.Labels = decodeStringMap(labelsJSON)
 		if b.UpdatedAt == "" {
 			b.UpdatedAt = b.CreatedAt
@@ -171,7 +174,7 @@ func (s *Store) ListBuckets(projectID string) ([]Bucket, error) {
 
 // PatchBucket updates mutable bucket fields. Nil maps leave labels unchanged; empty map clears.
 // Nil retention leaves the policy unchanged.
-func (s *Store) PatchBucket(name string, location, storageClass *string, labels *map[string]string, retention *BucketRetentionPolicy) (*Bucket, error) {
+func (s *Store) PatchBucket(name string, location, storageClass *string, labels *map[string]string, retention *BucketRetentionPolicy, versioning *bool) (*Bucket, error) {
 	b, ok, err := s.GetBucket(name)
 	if err != nil {
 		return nil, err
@@ -190,6 +193,9 @@ func (s *Store) PatchBucket(name string, location, storageClass *string, labels 
 		if b.Labels == nil {
 			b.Labels = map[string]string{}
 		}
+	}
+	if versioning != nil {
+		b.VersioningEnabled = *versioning
 	}
 	if retention != nil {
 		if b.RetentionIsLocked {
@@ -220,11 +226,15 @@ func (s *Store) PatchBucket(name string, location, storageClass *string, labels 
 	if b.RetentionIsLocked {
 		locked = 1
 	}
+	versioningEnabled := 0
+	if b.VersioningEnabled {
+		versioningEnabled = 1
+	}
 	_, err = s.db.Exec(
 		`UPDATE buckets SET location = ?, storage_class = ?, labels_json = ?, metageneration = ?, updated_at = ?,
-		 retention_period_seconds = ?, retention_is_locked = ?, retention_effective_time = ? WHERE name = ?`,
+		 retention_period_seconds = ?, retention_is_locked = ?, retention_effective_time = ?, versioning_enabled = ? WHERE name = ?`,
 		b.Location, b.StorageClass, encodeStringMap(b.Labels), b.Metageneration, b.UpdatedAt,
-		b.RetentionPeriodSeconds, locked, b.RetentionEffectiveTime, name,
+		b.RetentionPeriodSeconds, locked, b.RetentionEffectiveTime, versioningEnabled, name,
 	)
 	if err != nil {
 		return nil, err

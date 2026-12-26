@@ -3,13 +3,16 @@ package pubsub
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authz"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/restlab"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 )
@@ -131,9 +134,55 @@ func snapshotName(project, snapshotID string) string {
 	return "projects/" + project + "/snapshots/" + snapshotID
 }
 
+func parsePubSubListPage(r *http.Request) (offset, limit int, err error) {
+	limit = 100
+	q := r.URL.Query()
+	if raw := strings.TrimSpace(q.Get("pageSize")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 0 || n > 1000 {
+			return 0, 0, fmt.Errorf("Invalid value for pageSize")
+		}
+		if n > 0 {
+			limit = n
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("pageToken")); raw != "" {
+		decoded, derr := base64.RawURLEncoding.DecodeString(raw)
+		if derr != nil {
+			return 0, 0, fmt.Errorf("Invalid value for pageToken")
+		}
+		n, aerr := strconv.Atoi(string(decoded))
+		if aerr != nil || n < 0 {
+			return 0, 0, fmt.Errorf("Invalid value for pageToken")
+		}
+		offset = n
+	}
+	return offset, limit, nil
+}
+
+func paginatePubSub[T any](items []T, offset, limit int) ([]T, string) {
+	if offset >= len(items) {
+		return []T{}, ""
+	}
+	end := offset + limit
+	if end > len(items) {
+		end = len(items)
+	}
+	next := ""
+	if end < len(items) {
+		next = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
+	}
+	return items[offset:end], next
+}
+
 func (h *restHandler) listTopics(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	if !h.require(w, r, "pubsub.topics.list", projectResource(project)) {
+		return
+	}
+	offset, limit, perr := parsePubSubListPage(r)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
 		return
 	}
 	list, err := h.svc.Store.ListTopics(project)
@@ -145,7 +194,12 @@ func (h *restHandler) listTopics(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		topics = append(topics, topicJSON(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
+	page, next := paginatePubSub(topics, offset, limit)
+	out := map[string]any{"topics": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *restHandler) createOrReplaceTopic(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +235,16 @@ func (h *restHandler) createOrReplaceTopic(w http.ResponseWriter, r *http.Reques
 
 func (h *restHandler) getTopic(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
-	topicID, _ := splitColon(r.PathValue("topic"))
+	topicID, action := splitColon(r.PathValue("topic"))
+	switch action {
+	case "":
+	case "getIamPolicy":
+		h.getIamPolicy(w, r, topicName(project, topicID), "pubsub.topics.getIamPolicy")
+		return
+	default:
+		gcperrors.InvalidArgument(w, "unsupported topics custom method")
+		return
+	}
 	if !h.require(w, r, "pubsub.topics.get", topicName(project, topicID)) {
 		return
 	}
@@ -242,12 +305,22 @@ func (h *restHandler) deleteTopic(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *restHandler) topicPost(w http.ResponseWriter, r *http.Request) {
+	project := r.PathValue("project")
 	topicID, action := splitColon(r.PathValue("topic"))
 	switch action {
 	case "publish":
 		h.publish(w, r)
+	case "getIamPolicy":
+		h.getIamPolicy(w, r, topicName(project, topicID), "pubsub.topics.getIamPolicy")
+	case "setIamPolicy":
+		h.setIamPolicy(w, r, topicName(project, topicID), "pubsub.topics.setIamPolicy")
 	case "testIamPermissions":
-		h.testIamPermissions(w, r, topicName(r.PathValue("project"), topicID))
+		_, exists, err := h.svc.Store.GetTopic(topicName(project, topicID))
+		if err != nil {
+			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+			return
+		}
+		h.testIamPermissions(w, r, topicName(project, topicID), project, exists)
 	default:
 		gcperrors.InvalidArgument(w, "unsupported topics custom method")
 	}
@@ -280,9 +353,17 @@ func (h *restHandler) publish(w http.ResponseWriter, r *http.Request) {
 		gcperrors.InvalidArgument(w, "invalid publish body")
 		return
 	}
+	if len(body.Messages) == 0 {
+		gcperrors.InvalidArgument(w, "messages must not be empty")
+		return
+	}
 	ids := make([]string, 0, len(body.Messages))
 	for _, m := range body.Messages {
-		data := decodeRESTPublishData(m.Data)
+		data, derr := decodeRESTPublishData(m.Data)
+		if derr != nil {
+			gcperrors.InvalidArgument(w, derr.Error())
+			return
+		}
 		id, copies, err := h.svc.Store.PublishFanout(name, data, m.Attributes)
 		if err != nil {
 			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -299,6 +380,11 @@ func (h *restHandler) listSubscriptions(w http.ResponseWriter, r *http.Request) 
 	if !h.require(w, r, "pubsub.subscriptions.list", projectResource(project)) {
 		return
 	}
+	offset, limit, perr := parsePubSubListPage(r)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	list, err := h.svc.Store.ListSubscriptions(project)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -308,7 +394,12 @@ func (h *restHandler) listSubscriptions(w http.ResponseWriter, r *http.Request) 
 	for i := range list {
 		subs = append(subs, subscriptionJSON(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"subscriptions": subs})
+	page, next := paginatePubSub(subs, offset, limit)
+	out := map[string]any{"subscriptions": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *restHandler) createOrReplaceSubscription(w http.ResponseWriter, r *http.Request) {
@@ -383,7 +474,16 @@ func (h *restHandler) createOrReplaceSubscription(w http.ResponseWriter, r *http
 
 func (h *restHandler) getSubscription(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
-	subID, _ := splitColon(r.PathValue("subscription"))
+	subID, action := splitColon(r.PathValue("subscription"))
+	switch action {
+	case "":
+	case "getIamPolicy":
+		h.getIamPolicy(w, r, subName(project, subID), "pubsub.subscriptions.getIamPolicy")
+		return
+	default:
+		gcperrors.InvalidArgument(w, "unsupported subscriptions custom method")
+		return
+	}
 	if !h.require(w, r, "pubsub.subscriptions.get", subName(project, subID)) {
 		return
 	}
@@ -406,7 +506,7 @@ func (h *restHandler) patchSubscription(w http.ResponseWriter, r *http.Request) 
 	if !h.requireExact(w, r, "pubsub.subscriptions.update", name, "subscriptions", "invalid subscription name") {
 		return
 	}
-	var body struct {
+	type subPatch struct {
 		AckDeadlineSeconds        *int               `json:"ackDeadlineSeconds"`
 		PushConfig                *restPushConfig    `json:"pushConfig"`
 		Labels                    *map[string]string `json:"labels"`
@@ -417,9 +517,69 @@ func (h *restHandler) patchSubscription(w http.ResponseWriter, r *http.Request) 
 			MaxDeliveryAttempts int    `json:"maxDeliveryAttempts"`
 		} `json:"deadLetterPolicy"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		gcperrors.InvalidArgument(w, "unable to read body")
+		return
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
 		gcperrors.InvalidArgument(w, "invalid subscription patch body")
 		return
+	}
+	var body subPatch
+	updateMask := strings.TrimSpace(r.URL.Query().Get("updateMask"))
+	if subRaw, ok := top["subscription"]; ok {
+		if err := json.Unmarshal(subRaw, &body); err != nil {
+			gcperrors.InvalidArgument(w, "invalid subscription patch body")
+			return
+		}
+		if maskRaw, ok := top["updateMask"]; ok {
+			var mask string
+			if err := json.Unmarshal(maskRaw, &mask); err == nil && strings.TrimSpace(mask) != "" {
+				updateMask = strings.TrimSpace(mask)
+			}
+		}
+	} else {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			gcperrors.InvalidArgument(w, "invalid subscription patch body")
+			return
+		}
+		if maskRaw, ok := top["updateMask"]; ok {
+			var mask string
+			if err := json.Unmarshal(maskRaw, &mask); err == nil && strings.TrimSpace(mask) != "" {
+				updateMask = strings.TrimSpace(mask)
+			}
+		}
+	}
+	if updateMask != "" {
+		maskField := func(field string) bool {
+			for _, part := range strings.Split(updateMask, ",") {
+				part = strings.TrimSpace(part)
+				if part == field || strings.HasPrefix(part, field+".") {
+					return true
+				}
+			}
+			return false
+		}
+		if !maskField("ackDeadlineSeconds") {
+			body.AckDeadlineSeconds = nil
+		}
+		if !maskField("pushConfig") {
+			body.PushConfig = nil
+		}
+		if !maskField("labels") {
+			body.Labels = nil
+		}
+		if !maskField("filter") {
+			body.Filter = nil
+		}
+		if !maskField("enableExactlyOnceDelivery") {
+			body.EnableExactlyOnceDelivery = nil
+		}
+		if !maskField("deadLetterPolicy") {
+			body.DeadLetterPolicy = nil
+		}
 	}
 	var push *string
 	var oidc *store.PubSubOIDCToken
@@ -481,6 +641,7 @@ func (h *restHandler) deleteSubscription(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *restHandler) subscriptionPost(w http.ResponseWriter, r *http.Request) {
+	project := r.PathValue("project")
 	subID, action := splitColon(r.PathValue("subscription"))
 	switch action {
 	case "pull":
@@ -493,37 +654,104 @@ func (h *restHandler) subscriptionPost(w http.ResponseWriter, r *http.Request) {
 		h.modifyPushConfig(w, r)
 	case "seek":
 		h.seek(w, r)
+	case "getIamPolicy":
+		h.getIamPolicy(w, r, subName(project, subID), "pubsub.subscriptions.getIamPolicy")
+	case "setIamPolicy":
+		h.setIamPolicy(w, r, subName(project, subID), "pubsub.subscriptions.setIamPolicy")
 	case "testIamPermissions":
-		h.testIamPermissions(w, r, subName(r.PathValue("project"), subID))
+		_, exists, err := h.svc.Store.GetSubscription(subName(project, subID))
+		if err != nil {
+			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+			return
+		}
+		h.testIamPermissions(w, r, subName(project, subID), project, exists)
 	default:
 		gcperrors.InvalidArgument(w, "unsupported subscriptions custom method")
 	}
 }
 
-func decodeRESTPublishData(raw json.RawMessage) []byte {
+func decodeRESTPublishData(raw json.RawMessage) ([]byte, error) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+		return nil, nil
 	}
 	var text string
 	if err := json.Unmarshal(raw, &text); err == nil {
-		if decoded, err := base64.StdEncoding.DecodeString(text); err == nil {
-			return decoded
+		decoded, derr := base64.StdEncoding.DecodeString(text)
+		if derr != nil {
+			decoded, derr = base64.RawStdEncoding.DecodeString(text)
 		}
-		// REST also accepts raw UTF-8 in some clients.
-		return []byte(text)
+		if derr != nil {
+			return nil, fmt.Errorf("Invalid base64 data in message")
+		}
+		return decoded, nil
 	}
 	// Some non-Google clients send a JSON object/array as data; normalize it
 	// to compact UTF-8 JSON bytes instead of rejecting the request.
 	var value any
 	if err := json.Unmarshal(raw, &value); err == nil {
-		if encoded, err := json.Marshal(value); err == nil {
-			return encoded
+		switch value.(type) {
+		case map[string]any, []any:
+			if encoded, err := json.Marshal(value); err == nil {
+				return encoded, nil
+			}
 		}
 	}
-	return raw
+	return nil, fmt.Errorf("Invalid data field: expected base64-encoded string or JSON object/array")
 }
 
-func (h *restHandler) testIamPermissions(w http.ResponseWriter, r *http.Request, resource string) {
+func (h *restHandler) getIamPolicy(w http.ResponseWriter, r *http.Request, resource, permission string) {
+	if !h.require(w, r, permission, resource) {
+		return
+	}
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
+		return
+	}
+	raw, found, err := h.svc.Store.GetIAMPolicyJSON(resource)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusOK, authz.Policy{Etag: "ACAB"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
+}
+
+func (h *restHandler) setIamPolicy(w http.ResponseWriter, r *http.Request, resource, permission string) {
+	if !h.require(w, r, permission, resource) {
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		gcperrors.InvalidArgument(w, "unable to read body")
+		return
+	}
+	var req struct {
+		Policy *authz.Policy `json:"policy"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
+		return
+	}
+	if req.Policy == nil {
+		gcperrors.InvalidArgument(w, "missing policy field")
+		return
+	}
+	if err := h.svc.Store.PutIAMPolicyJSON(resource, *req.Policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	restlab.WriteStoredPolicy(w, h.svc.Store, resource)
+}
+
+func (h *restHandler) testIamPermissions(w http.ResponseWriter, r *http.Request, resource, project string, exists bool) {
 	if h.principal == nil {
 		gcperrors.Unauthenticated(w, "")
 		return
@@ -547,7 +775,16 @@ func (h *restHandler) testIamPermissions(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	project := r.PathValue("project")
+	for _, permission := range req.Permissions {
+		if strings.ContainsAny(permission, "*?") || strings.TrimSpace(permission) == "" {
+			gcperrors.InvalidArgument(w, "permissions must not contain wildcards or be empty")
+			return
+		}
+	}
+	if !exists {
+		writeJSON(w, http.StatusOK, map[string]any{"permissions": []string{}})
+		return
+	}
 	granted, err := h.svc.Authz.TestIamPermissionsAny(p.Email, p.IsRoot, []string{resource, projectResource(project)}, req.Permissions)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -666,7 +903,7 @@ func (h *restHandler) modifyPushConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	oidc := &store.PubSubOIDCToken{ServiceAccountEmail: email, Audience: aud}
-	updated, err := h.svc.Store.UpdateSubscription(name, nil, &ep, nil, nil, nil, nil, oidc)
+	_, err := h.svc.Store.UpdateSubscription(name, nil, &ep, nil, nil, nil, nil, oidc)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			gcperrors.NotFound(w, "subscription not found")
@@ -676,7 +913,7 @@ func (h *restHandler) modifyPushConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.svc.deliverPushBacklog(name)
-	writeJSON(w, http.StatusOK, subscriptionJSON(updated))
+	writeJSON(w, http.StatusOK, map[string]any{})
 }
 
 func (h *restHandler) seek(w http.ResponseWriter, r *http.Request) {
@@ -727,6 +964,11 @@ func (h *restHandler) listSnapshots(w http.ResponseWriter, r *http.Request) {
 	if !h.require(w, r, "pubsub.snapshots.list", projectResource(project)) {
 		return
 	}
+	offset, limit, perr := parsePubSubListPage(r)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	list, err := h.svc.Store.ListSnapshots(project)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -736,7 +978,12 @@ func (h *restHandler) listSnapshots(w http.ResponseWriter, r *http.Request) {
 	for i := range list {
 		snaps = append(snaps, snapshotJSON(&list[i]))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
+	page, next := paginatePubSub(snaps, offset, limit)
+	out := map[string]any{"snapshots": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *restHandler) createSnapshot(w http.ResponseWriter, r *http.Request) {

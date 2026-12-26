@@ -49,7 +49,7 @@ func TestAuthenticateRejectsMissingAndInvalid(t *testing.T) {
 		t.Fatalf("missing auth: err = %v", err)
 	}
 	req.Header.Set("Authorization", "Bearer wrong")
-	if _, err := a.AuthenticateRequest(req); err != authn.ErrUnauthenticated {
+	if _, err := a.AuthenticateRequest(req); err != authn.ErrInvalidToken {
 		t.Fatalf("wrong token: err = %v", err)
 	}
 	req.Header.Set("Authorization", "Basic abc")
@@ -92,7 +92,7 @@ func TestAuthenticateLabOIDCBearer(t *testing.T) {
 	}
 	noneHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
 	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"` + email + `"}`))
-	if _, err := a.AuthenticateToken(noneHeader + "." + payload + "."); err != authn.ErrUnauthenticated {
+	if _, err := a.AuthenticateToken(noneHeader + "." + payload + "."); err != authn.ErrInvalidToken {
 		t.Fatalf("alg=none must be rejected: err=%v", err)
 	}
 }

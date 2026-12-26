@@ -104,7 +104,7 @@ or DB ports are published to the operator host by default. The Compose volume
 | Package | Role |
 |---------|------|
 | `internal/config` | `NOCTAXRIS_GCP_*` load + loopback / TLS gate + Docker host validation |
-| `internal/compute` | Nested DinD dial, image allowlist, Cloud Run one-shot invoker and long-lived HTTP start/proxy helpers |
+| `internal/compute` | Nested DinD dial, image allowlist, Cloud Run one-shot invoker and long-lived HTTP start/proxy helpers, per-build Cloud Build metadata shim |
 | `internal/kernel/authn` | Bearer extraction (Artifact Registry `/v2` Basic token alias); root vs registered tokens |
 | `internal/kernel/authz` | IAM policy Evaluate / testIamPermissions (project parent + CRM folder/org ancestry) |
 | `internal/kernel/audit` | JSONL audit writer |

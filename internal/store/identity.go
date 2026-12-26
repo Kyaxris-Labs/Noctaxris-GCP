@@ -1,8 +1,11 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -26,6 +29,16 @@ type Project struct {
 // LabProjectNumber is the CRM v1 projectNumber theatre for a project id.
 // VPC-SC perimeter resources may list projects/{number} using this value.
 func LabProjectNumber(id string) string {
+	return labNumericID(id)
+}
+
+// LabOrganizationNumber is a deterministic numeric organization number for
+// an organization id when the lab slug is not itself numeric.
+func LabOrganizationNumber(id string) string {
+	return labNumericID(id)
+}
+
+func labNumericID(id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return ""
@@ -237,13 +250,29 @@ func (s *Store) UpdateProject(id, displayName, labelsJSON string, setDisplay, se
 	return s.GetProject(id)
 }
 
+// ErrIAMPolicyEtagMismatch is returned when setIamPolicy supplies a stale etag.
+var ErrIAMPolicyEtagMismatch = errors.New("iam policy etag mismatch")
+
 // PutIAMPolicyJSON stores (or replaces) the IAM policy for resource.
+// A non-empty incoming etag must match the stored etag when the policy already
+// exists. Updates rotate the stored etag so later writes must re-read first.
 func (s *Store) PutIAMPolicyJSON(resource string, policy authz.Policy) error {
 	if resource == "" {
 		return fmt.Errorf("resource required")
 	}
-	if policy.Etag == "" {
-		policy.Etag = "ACAB"
+	existingRaw, exists, err := s.GetIAMPolicyJSON(resource)
+	if err != nil {
+		return err
+	}
+	if exists {
+		var current authz.Policy
+		if json.Unmarshal(existingRaw, &current) == nil &&
+			current.Etag != "" && policy.Etag != "" && policy.Etag != current.Etag {
+			return ErrIAMPolicyEtagMismatch
+		}
+		policy.Etag = newIAMPolicyEtag()
+	} else if policy.Etag == "" {
+		policy.Etag = newIAMPolicyEtag()
 	}
 	raw, err := json.Marshal(policy)
 	if err != nil {
@@ -255,6 +284,14 @@ func (s *Store) PutIAMPolicyJSON(resource string, policy authz.Policy) error {
 		resource, policy.Etag, string(raw),
 	)
 	return err
+}
+
+func newIAMPolicyEtag() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("ACAB%d", time.Now().UnixNano())
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
 // CreateServiceAccount inserts a service account.

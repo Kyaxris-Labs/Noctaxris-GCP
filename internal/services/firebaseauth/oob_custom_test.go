@@ -25,7 +25,7 @@ func TestFirebaseOOBCustomTokenLookup(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodPost, clientBase+":sendOobCode",
-		bytes.NewReader([]byte(`{"requestType":"PASSWORD_RESET","email":"oob@example.com"}`)))
+		bytes.NewReader([]byte(`{"requestType":"PASSWORD_RESET","email":"oob@example.com","returnOobLink":true}`)))
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

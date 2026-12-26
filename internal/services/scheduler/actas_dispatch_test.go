@@ -45,7 +45,6 @@ func TestSchedulerCreateWithOIDCRequiresActAs(t *testing.T) {
 			Role:    "roles/editor",
 			Members: []string{"serviceAccount:" + editor},
 		}},
-		Etag: "ACAB",
 	}
 	if err := st.PutIAMPolicyJSON("projects/"+project, pol); err != nil {
 		t.Fatal(err)

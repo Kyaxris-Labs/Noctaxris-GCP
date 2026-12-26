@@ -2,6 +2,7 @@ package resourcemanager
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authz"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/restlab"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/services/cloudasset"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 )
@@ -28,11 +30,16 @@ func (h *Handler) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v3/projects", h.handleListProjects)
 	// Prowler discovery.build("cloudresourcemanager","v1") lists GET /v1/projects.
 	mux.HandleFunc("GET /v1/projects", h.handleListProjectsV1)
+	// gcloud projects describe uses v1 GET /v1/projects/{projectId}. This path
+	// also carries Cloud Asset v1 colon methods (:searchAllResources /
+	// :batchGetAssetsHistory), dispatched below.
+	mux.HandleFunc("GET /v1/projects/{project}", h.handleProjectV1Get)
 	mux.HandleFunc("GET /v3/projects/{project}", h.handleGetProject)
 	mux.HandleFunc("PATCH /v3/projects/{project}", h.handlePatchProject)
 	mux.HandleFunc("POST /v3/projects/{project}", h.handleProjectPost)
-	// SearchProjects: POST /v3/projects:search — colon inside {projectsCol}.
+	// SearchProjects: POST or GET /v3/projects:search - colon inside {projectsCol}.
 	mux.HandleFunc("POST /v3/{projectsCol}", h.handleProjectsCollectionPost)
+	mux.HandleFunc("GET /v3/projects:search", h.handleProjectsCollectionGet)
 	// getAncestry theatre (v1): POST /v1/projects/{project}:getAncestry
 	mux.HandleFunc("POST /v1/projects/{project}", h.handleProjectV1Post)
 
@@ -77,12 +84,15 @@ func (h *Handler) require(w http.ResponseWriter, r *http.Request, permission, re
 
 func (h *Handler) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	parent := strings.TrimSpace(r.URL.Query().Get("parent"))
-	resource := "projects/-"
-	if parent != "" {
-		resource = parent
-	}
-	if _, ok := h.require(w, r, "resourcemanager.projects.list", resource); !ok {
+	p, ok := h.principal(r)
+	if !ok {
+		gcperrors.Unauthenticated(w, "")
 		return
+	}
+	if parent != "" {
+		if _, ok := h.require(w, r, "resourcemanager.projects.list", parent); !ok {
+			return
+		}
 	}
 	list, err := h.Store.ListProjects()
 	if err != nil {
@@ -90,11 +100,110 @@ func (h *Handler) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list = projectsVisibleUnderParent(parent, list)
+	list, err = filterVisibleProjects(h.Authz, p, list)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	list, err = filterProjectsByQuery(list, r.URL.Query().Get("filter"))
+	if err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
+	offset, limit, perr := restlab.ParsePageParams(r, 50, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	projects := make([]map[string]any, 0, len(list))
 	for _, p := range list {
 		projects = append(projects, projectJSON(p))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+	page, next := restlab.PageSlice(projects, offset, limit)
+	out := map[string]any{"projects": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func filterProjectsByQuery(list []store.Project, filter string) ([]store.Project, error) {
+	filter = strings.TrimSpace(filter)
+	if filter == "" {
+		return list, nil
+	}
+	for _, term := range strings.Fields(filter) {
+		if strings.EqualFold(term, "AND") {
+			continue
+		}
+		idx := strings.IndexAny(term, ":=")
+		if idx <= 0 || idx == len(term)-1 {
+			return nil, fmt.Errorf("Invalid filter expression %q", term)
+		}
+		rawKey := term[:idx]
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		value := strings.Trim(strings.TrimSpace(term[idx+1:]), `"`)
+		if value == "" {
+			return nil, fmt.Errorf("Invalid filter expression %q", term)
+		}
+		out := make([]store.Project, 0, len(list))
+		for _, project := range list {
+			match := false
+			switch key {
+			case "id", "projectid", "project_id":
+				match = project.ID == value
+			case "name":
+				match = project.ID == strings.TrimPrefix(value, "projects/")
+			case "displayname", "display_name":
+				match = strings.Contains(strings.ToLower(project.DisplayName), strings.ToLower(value))
+			case "state", "lifecyclestate", "lifecycle_state":
+				state := project.State
+				if state == "" {
+					state = "ACTIVE"
+				}
+				match = strings.EqualFold(state, value)
+			case "parent":
+				match = project.Parent == value
+			default:
+				if strings.HasPrefix(key, "labels.") {
+					labelKey := strings.TrimPrefix(rawKey, "labels.")
+					var labels map[string]string
+					_ = json.Unmarshal([]byte(project.LabelsJSON), &labels)
+					match = labels[labelKey] == value
+				} else {
+					return nil, fmt.Errorf("Invalid filter field %q", key)
+				}
+			}
+			if match {
+				out = append(out, project)
+			}
+		}
+		list = out
+	}
+	return list, nil
+}
+
+func filterVisibleProjects(eval *authz.Evaluator, p authn.Principal, list []store.Project) ([]store.Project, error) {
+	if p.IsRoot || eval == nil {
+		return list, nil
+	}
+	out := make([]store.Project, 0, len(list))
+	for _, project := range list {
+		allowed, err := eval.Evaluate(p.Email, p.IsRoot, "resourcemanager.projects.get", "projects/"+project.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			allowed, err = eval.Evaluate(p.Email, p.IsRoot, "resourcemanager.projects.list", "projects/"+project.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if allowed {
+			out = append(out, project)
+		}
+	}
+	return out, nil
 }
 
 func projectsVisibleUnderParent(parent string, list []store.Project) []store.Project {
@@ -113,12 +222,15 @@ func projectsVisibleUnderParent(parent string, list []store.Project) []store.Pro
 
 func (h *Handler) handleListProjectsV1(w http.ResponseWriter, r *http.Request) {
 	parent := strings.TrimSpace(r.URL.Query().Get("parent"))
-	resource := "projects/-"
-	if parent != "" {
-		resource = parent
-	}
-	if _, ok := h.require(w, r, "resourcemanager.projects.list", resource); !ok {
+	p, ok := h.principal(r)
+	if !ok {
+		gcperrors.Unauthenticated(w, "")
 		return
+	}
+	if parent != "" {
+		if _, ok := h.require(w, r, "resourcemanager.projects.list", parent); !ok {
+			return
+		}
 	}
 	list, err := h.Store.ListProjects()
 	if err != nil {
@@ -126,11 +238,35 @@ func (h *Handler) handleListProjectsV1(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list = projectsVisibleUnderParent(parent, list)
+	list, err = filterVisibleProjects(h.Authz, p, list)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	list, err = filterProjectsByQuery(list, r.URL.Query().Get("filter"))
+	if err != nil {
+		gcperrors.InvalidArgument(w, err.Error())
+		return
+	}
+	offset, limit, perr := restlab.ParsePageParams(r, 50, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	projects := make([]map[string]any, 0, len(list))
 	for _, p := range list {
 		projects = append(projects, projectJSONV1(p))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+	page, next := restlab.PageSlice(projects, offset, limit)
+	out := map[string]any{"projects": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) handleProjectsCollectionGet(w http.ResponseWriter, r *http.Request) {
+	h.searchProjects(w, r, r.URL.Query().Get("query"))
 }
 
 func (h *Handler) handleProjectsCollectionPost(w http.ResponseWriter, r *http.Request) {
@@ -145,9 +281,6 @@ func (h *Handler) handleProjectsCollectionPost(w http.ResponseWriter, r *http.Re
 	}
 	if action != "search" {
 		gcperrors.InvalidArgument(w, "expected projects:search")
-		return
-	}
-	if _, ok := h.require(w, r, "resourcemanager.projects.search", "projects/-"); !ok {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -168,16 +301,40 @@ func (h *Handler) handleProjectsCollectionPost(w http.ResponseWriter, r *http.Re
 	if req.Query == "" {
 		req.Query = r.URL.Query().Get("query")
 	}
-	list, err := h.Store.SearchProjects(req.Query)
+	h.searchProjects(w, r, req.Query)
+}
+
+func (h *Handler) searchProjects(w http.ResponseWriter, r *http.Request, query string) {
+	p, ok := h.principal(r)
+	if !ok {
+		gcperrors.Unauthenticated(w, "")
+		return
+	}
+	list, err := h.Store.SearchProjects(query)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	list, err = filterVisibleProjects(h.Authz, p, list)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	offset, limit, perr := restlab.ParsePageParams(r, 50, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
 		return
 	}
 	projects := make([]map[string]any, 0, len(list))
 	for _, p := range list {
 		projects = append(projects, projectJSON(p))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+	page, next := restlab.PageSlice(projects, offset, limit)
+	out := map[string]any{"projects": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +385,38 @@ func (h *Handler) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, projectJSON(created))
+}
+
+func (h *Handler) handleProjectV1Get(w http.ResponseWriter, r *http.Request) {
+	raw := r.PathValue("project")
+	projectID, action := splitColonAction(raw)
+	if projectID == "" {
+		gcperrors.InvalidArgument(w, "invalid project name")
+		return
+	}
+	if action != "" {
+		p, ok := h.principal(r)
+		if !ok {
+			gcperrors.Unauthenticated(w, "")
+			return
+		}
+		cloudasset.HandleProjectGET(w, r, h.Store, h.Authz, projectID, action, p)
+		return
+	}
+	resource := "projects/" + projectID
+	if _, ok := h.require(w, r, "resourcemanager.projects.get", resource); !ok {
+		return
+	}
+	p, ok, err := h.Store.GetProject(projectID)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if !ok {
+		gcperrors.NotFound(w, "Requested entity was not found.")
+		return
+	}
+	writeJSON(w, http.StatusOK, projectJSONV1(p))
 }
 
 func (h *Handler) handleGetProject(w http.ResponseWriter, r *http.Request) {
@@ -760,6 +949,10 @@ func (h *Handler) getResourceIamPolicy(w http.ResponseWriter, r *http.Request, r
 	if _, ok := h.require(w, r, permission, resource); !ok {
 		return
 	}
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
+		return
+	}
 	raw, ok, err := h.Store.GetIAMPolicyJSON(resource)
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -795,10 +988,13 @@ func (h *Handler) setResourceIamPolicy(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	if err := h.Store.PutIAMPolicyJSON(resource, *req.Policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, *req.Policy)
+	restlab.WriteStoredPolicy(w, h.Store, resource)
 }
 
 func (h *Handler) testIamPermissions(w http.ResponseWriter, r *http.Request, resource string) {

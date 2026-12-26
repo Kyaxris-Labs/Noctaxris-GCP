@@ -73,7 +73,7 @@ REST on the shared listener (`http://127.0.0.1:4588`).
 | `DELETE` | `/v2/projects/{p}/locations/{loc}/services/{svc}` |
 | `GET` | `/v2/projects/{p}/locations/{loc}/services/{svc}/revisions` |
 | `POST`/`GET` | `/v2/projects/{p}/locations/{loc}/services/{svc}:invoke` |
-| `GET`/`POST` | `.../services/{svc}:getIamPolicy` / `:setIamPolicy` |
+| `GET`/`POST` | `.../services/{svc}:getIamPolicy` / `:setIamPolicy` / `:testIamPermissions` |
 | `POST` | `/v2/projects/{p}/locations/{loc}/jobs?jobId=` |
 | `GET` | `/v2/projects/{p}/locations/{loc}/jobs` |
 | `GET`/`PATCH`/`DELETE` | `/v2/projects/{p}/locations/{loc}/jobs/{job}` |
@@ -140,12 +140,19 @@ mode without `ENFORCED`) admits. Occurrence `POST` still requires a Bearer
 principal with `containeranalysis.occurrences.create` (not a public path);
 create rejects empty `noteName` for attach.
 
-Metadata IMDS accepts `Metadata-Flavor: Google`. Identity is
-`runtime@{project}.iam.gserviceaccount.com`. Email and account listing are
-available on the shared listener. `.../token` mints a Bearer for that SA only
-when the TCP peer is link-local (GCE IMDS shape). Host alone on the shared
-listener is not enough (wall-clock expiry; token value is random). Nested step
-identity uses `labtoken.Mint` / `CLOUDSDK_AUTH_ACCESS_TOKEN`, not this route.
+Metadata IMDS accepts `Metadata-Flavor: Google`; missing the header or sending
+`X-Forwarded-For` returns HTTP 403. Standard keys include project id/numeric
+project id, instance id/name/hostname/zone/machine type, network interfaces,
+service-account listing/scopes, and recursive JSON (`?recursive=true`).
+Identity is `runtime@{project}.iam.gserviceaccount.com`. Email, scopes, and
+account listing are available on the shared listener. `.../token` mints a
+Bearer for that SA and `.../identity?audience=...&format=standard|full` mints a
+lab-key-signed RS256 OIDC ID token (standard includes email/email_verified; full
+adds `google.compute_engine` project/instance claims and optional `licenses`),
+both only when the TCP peer is link-local (GCE IMDS shape). Host alone on the
+shared listener is not enough (wall-clock expiry; token value is random).
+Nested step identity uses `labtoken.Mint` / `CLOUDSDK_AUTH_ACCESS_TOKEN`, not
+this route.
 
 Related REST (same listener):
 
@@ -166,12 +173,28 @@ requires an exact stored `resourceUri`.
 
 Checked on `projects/{project}` for control-plane actions:
 
-- `run.services.create|get|list|update|delete|getIamPolicy|setIamPolicy`
+- `run.services.create|get|list|update|delete|getIamPolicy|setIamPolicy` (locations list/get use `run.services.list` / `run.services.get`)
 - `run.revisions.get|list|delete` (Knative revision paths; viewer gets get/list)
 - `run.jobs.create|get|list|update|delete`
 
+### Cloud Run v2 locations and routing
+
+`GET /v2/projects/{project}/locations` lists the lab locations
+(`us-central1`, `us-east1`, `us-west1`, `europe-west1`, `asia-east1`,
+`asia-northeast1`) as Location resources, and `GET
+/v2/projects/{project}/locations/{location}` returns one location or 404.
+Unrecognized `/v2/projects`, `/v2/projects/{project}`, and
+`/v2/projects/{project}/...` paths return the Cloud Run JSON 404 envelope
+instead of falling through to the Docker Registry V2 handler.
+
 REST `:setIamPolicy` requires a top-level `policy` object; a body without
-`policy` returns HTTP 400 and leaves the stored policy unchanged.
+`policy` returns HTTP 400 and leaves the stored policy unchanged. Service JSON
+exposes top-level `annotations` and `ingress` derived from template metadata
+annotations, and creating a service with an empty template ensures the default
+compute service account row. Service `:testIamPermissions` rejects wildcards
+and returns an empty list for a missing service. Unrecognized Admin v2
+`/v2/projects/{p}/locations/{loc}/...` methods return Cloud Run JSON 404s
+(`Requested entity was not found.`) rather than Docker Registry errors.
 
 `:invoke` and the `/run/` nested browser proxy both use Invoker
 (`run.routes.invoke`) on the **service resource** and the project unless the service has `invokerIamDisabled: true` (from create/patch body or template annotation `run.googleapis.com/invoker-iam-disabled: "true"`), in which case `:invoke` and `/run/` still require the service to exist but skip Invoker IAM. An

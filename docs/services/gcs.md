@@ -10,12 +10,13 @@ Noctaxris-GCP (`127.0.0.1:4588` by default).
 
 | Area | Methods |
 |------|---------|
-| Buckets | `POST /storage/v1/b?project=`, `GET /storage/v1/b/{bucket}`, `GET /storage/v1/b?project=`, `PATCH /storage/v1/b/{bucket}`, `DELETE /storage/v1/b/{bucket}` |
+| Buckets | `POST /storage/v1/b?project=`, `GET /storage/v1/b/{bucket}`, `GET /storage/v1/b?project=`, `PATCH /storage/v1/b/{bucket}`, `DELETE /storage/v1/b/{bucket}`; JSON includes `projectNumber`, `locationType`, `etag`, absolute `selfLink`, `iamConfiguration`, and persisted `versioning.enabled` |
 | Retention | Bucket `retentionPolicy` (`retentionPeriod`, `isLocked`, `effectiveTime`); delete/overwrite fail closed while object age < period |
-| Bucket IAM | `GET` / `PUT /storage/v1/b/{bucket}/iam`, `GET .../iam/testPermissions` |
+| Bucket IAM | `GET` / `PUT /storage/v1/b/{bucket}/iam`, `GET .../iam/testPermissions`; `setIamPolicy` enforces policy etag concurrency |
 | Notifications | `POST` / `GET` / `DELETE /storage/v1/b/{bucket}/notificationConfigs[/{id}]` (Pub/Sub `OBJECT_FINALIZE` / `OBJECT_DELETE`) |
-| Objects | `GET` / `PATCH` / `DELETE /storage/v1/b/{bucket}/o/{object}`, `GET /storage/v1/b/{bucket}/o` |
-| List | `prefix` and `delimiter` (common prefixes / directory theatre) |
+| Objects | `GET` / `PATCH` / `DELETE /storage/v1/b/{bucket}/o/{object}`, `GET /storage/v1/b/{bucket}/o`; object JSON includes `etag`, absolute `selfLink`/`mediaLink`; missing objects return `No such object: {bucket}/{object}`; media GET honors `Range` (`206`/`416`), `If-Match` (`412`), and `If-None-Match` (`304`), returning `ETag` |
+| List | `prefix`, `delimiter`, `maxResults` / `pageToken` pagination (`nextPageToken`), `startOffset`, `endOffset`, and `matchGlob`; common prefixes / directory theatre; strict `versions` boolean and non-negative `generation` validation |
+| Version list order | JSON `versions=true` lists the live generation before noncurrent generations (generation descending per object name) |
 | Preconditions | `ifGenerationMatch` on object GET and DELETE |
 | Compose | `POST .../o/{dest}/compose` (max 32 sources) |
 | Copy | `POST .../o/{src}/copyTo/b/{dstBucket}/o/{dstObject}` |
@@ -27,7 +28,7 @@ Noctaxris-GCP (`127.0.0.1:4588` by default).
 | V4 signed URL | `POST .../o/{object}:generateSignedUrl` + verify query signature on GET/PUT |
 | HMAC keys | `POST` / `GET` / `DELETE /storage/v1/projects/{project}/hmacKeys[/{accessId}]` (`storage.hmacKeys.*`) |
 | XML API | `GET` / `PUT /storage/xml/{bucket}[/{object}]` with `Authorization: GOOG4-HMAC-SHA256`; list supports `?versions=true` |
-| Versioning | Each write creates a new generation; list/get default to latest; JSON `GET /storage/v1/b/{bucket}/o?versions=true` lists every generation (same as XML list) |
+| Versioning | Bucket `versioning.enabled` persisted on create/patch and returned when enabled; each write creates a new generation; list/get default to latest; JSON `GET /storage/v1/b/{bucket}/o?versions=true` lists every generation (same as XML list) |
 | Timestamps | JSON `timeCreated`, `updated`, retention `effectiveTime`, HMAC `timeCreated`, and notification payload timestamps use millisecond RFC 3339 |
 
 Object bytes live under `$NOCTAXRIS_GCP_DATA_ROOT/gcs/{bucket}/...`. Bucket names

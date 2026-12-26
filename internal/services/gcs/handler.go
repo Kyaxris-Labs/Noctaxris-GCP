@@ -1,6 +1,7 @@
 package gcs
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	pathpkg "path"
 	"sort"
 	"strconv"
 	"strings"
@@ -153,6 +155,9 @@ func (h *Handler) createBucket(w http.ResponseWriter, r *http.Request) {
 		Location     string            `json:"location"`
 		StorageClass string            `json:"storageClass"`
 		Labels       map[string]string `json:"labels"`
+		Versioning   *struct {
+			Enabled bool `json:"enabled"`
+		} `json:"versioning"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		gcperrors.InvalidArgument(w, "invalid bucket body")
@@ -179,14 +184,19 @@ func (h *Handler) createBucket(w http.ResponseWriter, r *http.Request) {
 		gcperrors.WriteREST(w, http.StatusConflict, gcperrors.StatusAlreadyExists, "bucket already exists")
 		return
 	}
-	if len(body.Labels) > 0 {
-		b, err = h.Store.PatchBucket(body.Name, nil, nil, &body.Labels, nil)
+	var versioning *bool
+	if body.Versioning != nil {
+		v := body.Versioning.Enabled
+		versioning = &v
+	}
+	if len(body.Labels) > 0 || versioning != nil {
+		b, err = h.Store.PatchBucket(body.Name, nil, nil, &body.Labels, nil, versioning)
 		if err != nil {
 			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, bucketJSON(b))
+	writeJSON(w, http.StatusOK, bucketJSON(r, b))
 }
 
 func (h *Handler) listBuckets(w http.ResponseWriter, r *http.Request) {
@@ -205,7 +215,7 @@ func (h *Handler) listBuckets(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]map[string]any, 0, len(list))
 	for i := range list {
-		items = append(items, bucketJSON(&list[i]))
+		items = append(items, bucketJSON(r, &list[i]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"kind": "storage#buckets", "items": items})
 }
@@ -227,7 +237,7 @@ func (h *Handler) getBucket(w http.ResponseWriter, r *http.Request) {
 	if _, aok := h.requireStorage(w, r, "storage.buckets.get", b.Name, b.ProjectID); !aok {
 		return
 	}
-	writeJSON(w, http.StatusOK, bucketJSON(b))
+	writeJSON(w, http.StatusOK, bucketJSON(r, b))
 }
 
 func (h *Handler) patchBucket(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +265,9 @@ func (h *Handler) patchBucket(w http.ResponseWriter, r *http.Request) {
 			RetentionPeriod json.RawMessage `json:"retentionPeriod"`
 			IsLocked        *bool           `json:"isLocked"`
 		} `json:"retentionPolicy"`
+		Versioning *struct {
+			Enabled bool `json:"enabled"`
+		} `json:"versioning"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		gcperrors.InvalidArgument(w, "invalid bucket patch body")
@@ -272,7 +285,12 @@ func (h *Handler) patchBucket(w http.ResponseWriter, r *http.Request) {
 			retention.IsLocked = true
 		}
 	}
-	updated, err := h.Store.PatchBucket(name, body.Location, body.StorageClass, body.Labels, retention)
+	var versioning *bool
+	if body.Versioning != nil {
+		v := body.Versioning.Enabled
+		versioning = &v
+	}
+	updated, err := h.Store.PatchBucket(name, body.Location, body.StorageClass, body.Labels, retention, versioning)
 	if err != nil {
 		if err == store.ErrRetentionPolicyLocked {
 			gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusFailedPrecondition, "retention policy is locked")
@@ -281,7 +299,7 @@ func (h *Handler) patchBucket(w http.ResponseWriter, r *http.Request) {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, bucketJSON(updated))
+	writeJSON(w, http.StatusOK, bucketJSON(r, updated))
 }
 
 func (h *Handler) deleteBucket(w http.ResponseWriter, r *http.Request) {
@@ -612,10 +630,13 @@ func (h *Handler) setBucketIAM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := h.Store.PutIAMPolicyJSON(store.BucketIAMResource(name), policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, policy)
+	restlab.WriteStoredPolicy(w, h.Store, store.BucketIAMResource(name))
 }
 
 func (h *Handler) testBucketIAM(w http.ResponseWriter, r *http.Request) {
@@ -669,13 +690,33 @@ func (h *Handler) listObjects(w http.ResponseWriter, r *http.Request) {
 	}
 	prefix := r.URL.Query().Get("prefix")
 	delimiter := r.URL.Query().Get("delimiter")
-	versions := xmlVersionsRequested(r.URL.Query())
+	if alt := strings.TrimSpace(r.URL.Query().Get("alt")); alt != "" && alt != "json" {
+		gcperrors.InvalidArgument(w, "invalid alt parameter")
+		return
+	}
+	versions, verr := parseGCSVersionsParam(r.URL.Query())
+	if verr != nil {
+		gcperrors.InvalidArgument(w, verr.Error())
+		return
+	}
+	pageOffset, pageLimit, perr := parseGCSListPage(r)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	if versions {
 		gens, err := h.Store.ListObjectGenerations(bucket, prefix)
 		if err != nil {
 			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 			return
 		}
+		sort.SliceStable(gens, func(i, j int) bool {
+			if gens[i].Name == gens[j].Name {
+				return gens[i].Generation > gens[j].Generation
+			}
+			return gens[i].Name < gens[j].Name
+		})
+		gens = applyGCSListFilters(gens, r.URL.Query())
 		items := make([]map[string]any, 0, len(gens))
 		prefixSet := map[string]struct{}{}
 		for i := range gens {
@@ -688,7 +729,11 @@ func (h *Handler) listObjects(w http.ResponseWriter, r *http.Request) {
 			}
 			items = append(items, objectJSON(r, &gens[i]))
 		}
-		out := map[string]any{"kind": "storage#objects", "items": items}
+		pageItems, next := paginateGCSItems(items, pageOffset, pageLimit)
+		out := map[string]any{"kind": "storage#objects", "items": pageItems}
+		if next != "" {
+			out["nextPageToken"] = next
+		}
 		if len(prefixSet) > 0 {
 			prefixes := make([]string, 0, len(prefixSet))
 			for p := range prefixSet {
@@ -706,17 +751,105 @@ func (h *Handler) listObjects(w http.ResponseWriter, r *http.Request) {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
+	result.Items = applyGCSListFilters(result.Items, r.URL.Query())
 	items = make([]map[string]any, 0, len(result.Items))
 	for i := range result.Items {
 		items = append(items, objectJSON(r, &result.Items[i]))
 	}
-	if len(result.Prefixes) > 0 {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"kind": "storage#objects", "items": items, "prefixes": result.Prefixes,
-		})
-		return
+	pageItems, next := paginateGCSItems(items, pageOffset, pageLimit)
+	out := map[string]any{"kind": "storage#objects", "items": pageItems}
+	if next != "" {
+		out["nextPageToken"] = next
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"kind": "storage#objects", "items": items})
+	if len(result.Prefixes) > 0 {
+		out["prefixes"] = result.Prefixes
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func parseGCSListPage(r *http.Request) (offset, limit int, err error) {
+	limit = 1000
+	q := r.URL.Query()
+	if raw := strings.TrimSpace(q.Get("maxResults")); raw != "" {
+		n, perr := strconv.Atoi(raw)
+		if perr != nil || n < 0 || n > 1000 {
+			return 0, 0, fmt.Errorf("Invalid value for maxResults")
+		}
+		if n > 0 {
+			limit = n
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("pageToken")); raw != "" {
+		decoded, derr := base64.RawURLEncoding.DecodeString(raw)
+		if derr != nil {
+			return 0, 0, fmt.Errorf("Invalid value for pageToken")
+		}
+		n, aerr := strconv.Atoi(string(decoded))
+		if aerr != nil || n < 0 {
+			return 0, 0, fmt.Errorf("Invalid value for pageToken")
+		}
+		offset = n
+	}
+	return offset, limit, nil
+}
+
+func paginateGCSItems(items []map[string]any, offset, limit int) ([]map[string]any, string) {
+	if offset >= len(items) {
+		return []map[string]any{}, ""
+	}
+	end := offset + limit
+	if end > len(items) {
+		end = len(items)
+	}
+	next := ""
+	if end < len(items) {
+		next = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
+	}
+	return items[offset:end], next
+}
+
+func parseGCSVersionsParam(q url.Values) (bool, error) {
+	if _, ok := q["versions"]; !ok {
+		return false, nil
+	}
+	v := strings.TrimSpace(q.Get("versions"))
+	if v == "" {
+		return true, nil
+	}
+	switch strings.ToLower(v) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("Invalid value for versions")
+	}
+}
+
+func applyGCSListFilters(items []store.ObjectMeta, q url.Values) []store.ObjectMeta {
+	start := strings.TrimSpace(q.Get("startOffset"))
+	end := strings.TrimSpace(q.Get("endOffset"))
+	glob := strings.TrimSpace(q.Get("matchGlob"))
+	if start == "" && end == "" && glob == "" {
+		return items
+	}
+	out := make([]store.ObjectMeta, 0, len(items))
+	for _, item := range items {
+		if start != "" && item.Name < start {
+			continue
+		}
+		if end != "" && item.Name >= end {
+			continue
+		}
+		if glob != "" {
+			ok, err := pathpkg.Match(glob, item.Name)
+			if err != nil || !ok {
+				continue
+			}
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (h *Handler) getOrDownloadObject(w http.ResponseWriter, r *http.Request) {
@@ -740,10 +873,14 @@ func (h *Handler) getOrDownloadObject(w http.ResponseWriter, r *http.Request) {
 	var gen int64
 	if g := r.URL.Query().Get("generation"); g != "" {
 		gen, err = strconv.ParseInt(g, 10, 64)
-		if err != nil {
+		if err != nil || gen < 0 {
 			gcperrors.InvalidArgument(w, "invalid generation")
 			return
 		}
+	}
+	if alt := strings.TrimSpace(r.URL.Query().Get("alt")); alt != "" && alt != "media" && alt != "json" {
+		gcperrors.InvalidArgument(w, "invalid alt parameter")
+		return
 	}
 	if match := r.URL.Query().Get("ifGenerationMatch"); match != "" {
 		want, err := strconv.ParseInt(match, 10, 64)
@@ -766,9 +903,21 @@ func (h *Handler) getOrDownloadObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ok {
-		gcperrors.NotFound(w, "object not found")
+		gcperrors.NotFound(w, "No such object: "+bucket+"/"+object)
 		return
 	}
+	etag := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%d/%d/%s", obj.Generation, obj.Metageneration, obj.MD5Hash)))
+	etagHeader := `"` + etag + `"`
+	if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch != "" && !etagConditionMatches(ifMatch, etagHeader) {
+		gcperrors.WriteREST(w, http.StatusPreconditionFailed, gcperrors.StatusFailedPrecondition, "conditionNotMet")
+		return
+	}
+	if ifNoneMatch := strings.TrimSpace(r.Header.Get("If-None-Match")); ifNoneMatch != "" && etagConditionMatches(ifNoneMatch, etagHeader) {
+		w.Header().Set("ETag", etagHeader)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("ETag", etagHeader)
 	serveMedia := r.URL.Query().Get("alt") == "media" || strings.HasPrefix(r.URL.Path, "/download/")
 	if serveMedia {
 		data, err := h.Store.ReadObjectBytes(obj)
@@ -776,10 +925,20 @@ func (h *Handler) getOrDownloadObject(w http.ResponseWriter, r *http.Request) {
 			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 			return
 		}
-		writeObjectMedia(w, obj, data)
+		writeObjectMedia(w, r, obj, data)
 		return
 	}
 	writeJSON(w, http.StatusOK, objectJSON(r, obj))
+}
+
+func etagConditionMatches(header, etag string) bool {
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		if part == "*" || part == etag || strings.TrimPrefix(part, "W/") == etag {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) patchObject(w http.ResponseWriter, r *http.Request) {
@@ -1472,7 +1631,7 @@ func (h *Handler) deleteResumableUpload(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func bucketJSON(b *store.Bucket) map[string]any {
+func bucketJSON(r *http.Request, b *store.Bucket) map[string]any {
 	labels := b.Labels
 	if labels == nil {
 		labels = map[string]string{}
@@ -1481,17 +1640,30 @@ func bucketJSON(b *store.Bucket) map[string]any {
 	if updated == "" {
 		updated = b.CreatedAt
 	}
+	scheme, host := objectAPIBase(r)
+	locationType := "region"
+	switch strings.ToUpper(strings.TrimSpace(b.Location)) {
+	case "US", "EU", "ASIA":
+		locationType = "multi-region"
+	}
 	out := map[string]any{
-		"kind":           "storage#bucket",
-		"id":             b.Name,
-		"name":           b.Name,
-		"location":       b.Location,
-		"storageClass":   b.StorageClass,
-		"labels":         labels,
-		"metageneration": strconv.FormatInt(b.Metageneration, 10),
-		"timeCreated":    store.FormatGCSDateTime(b.CreatedAt),
-		"updated":        store.FormatGCSDateTime(updated),
-		"selfLink":       "/storage/v1/b/" + b.Name,
+		"kind":             "storage#bucket",
+		"id":               b.Name,
+		"name":             b.Name,
+		"projectNumber":    store.LabProjectNumber(b.ProjectID),
+		"location":         b.Location,
+		"locationType":     locationType,
+		"storageClass":     b.StorageClass,
+		"etag":             base64.StdEncoding.EncodeToString([]byte(strconv.FormatInt(b.Metageneration, 10))),
+		"labels":           labels,
+		"metageneration":   strconv.FormatInt(b.Metageneration, 10),
+		"timeCreated":      store.FormatGCSDateTime(b.CreatedAt),
+		"updated":          store.FormatGCSDateTime(updated),
+		"selfLink":         fmt.Sprintf("%s://%s/storage/v1/b/%s", scheme, host, b.Name),
+		"iamConfiguration": map[string]any{"uniformBucketLevelAccess": map[string]any{"enabled": false}, "publicAccessPrevention": "inherited"},
+	}
+	if b.VersioningEnabled {
+		out["versioning"] = map[string]any{"enabled": true}
 	}
 	if b.RetentionPeriodSeconds > 0 {
 		out["retentionPolicy"] = map[string]any{
@@ -1542,8 +1714,9 @@ func objectJSON(r *http.Request, o *store.ObjectMeta) map[string]any {
 	out := map[string]any{
 		"kind":           "storage#object",
 		"id":             o.Bucket + "/" + o.Name + "/" + strconv.FormatInt(o.Generation, 10),
-		"selfLink":       "/storage/v1/b/" + o.Bucket + "/o/" + escaped,
+		"selfLink":       fmt.Sprintf("%s://%s/storage/v1/b/%s/o/%s", scheme, host, o.Bucket, escaped),
 		"mediaLink":      fmt.Sprintf("%s://%s/download/storage/v1/b/%s/o/%s?generation=%d&alt=media", scheme, host, o.Bucket, escaped, o.Generation),
+		"etag":           base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%d/%d/%s", o.Generation, o.Metageneration, o.MD5Hash))),
 		"name":           o.Name,
 		"bucket":         o.Bucket,
 		"generation":     strconv.FormatInt(o.Generation, 10),
@@ -1590,14 +1763,17 @@ func objectAPIBase(r *http.Request) (scheme, host string) {
 	return scheme, host
 }
 
-func writeObjectMedia(w http.ResponseWriter, obj *store.ObjectMeta, data []byte) {
+func writeObjectMedia(w http.ResponseWriter, r *http.Request, obj *store.ObjectMeta, data []byte) {
 	ct := obj.ContentType
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("X-Goog-Generation", strconv.FormatInt(obj.Generation, 10))
+	if etag := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%d/%d/%s", obj.Generation, obj.Metageneration, obj.MD5Hash))); etag != "" {
+		w.Header().Set("ETag", `"`+etag+`"`)
+	}
 	var hashes []string
 	if obj.CRC32C != "" {
 		hashes = append(hashes, "crc32c="+obj.CRC32C)
@@ -1608,8 +1784,66 @@ func writeObjectMedia(w http.ResponseWriter, obj *store.ObjectMeta, data []byte)
 	if len(hashes) > 0 {
 		w.Header().Set("x-goog-hash", strings.Join(hashes, ","))
 	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	status := http.StatusOK
+	body := data
+	rangeHeader := ""
+	if r != nil {
+		rangeHeader = strings.TrimSpace(r.Header.Get("Range"))
+	}
+	if rangeHeader != "" {
+		start, end, ok := parseByteRange(rangeHeader, int64(len(data)))
+		if !ok {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", len(data)))
+			gcperrors.WriteREST(w, http.StatusRequestedRangeNotSatisfiable, gcperrors.StatusOutOfRange, "Request range not satisfiable")
+			return
+		}
+		body = data[start : end+1]
+		status = http.StatusPartialContent
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	if r == nil || r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
+}
+
+func parseByteRange(header string, size int64) (int64, int64, bool) {
+	if !strings.HasPrefix(strings.ToLower(header), "bytes=") || strings.Contains(header, ",") {
+		return 0, 0, false
+	}
+	spec := strings.TrimSpace(header[len("bytes="):])
+	startStr, endStr, ok := strings.Cut(spec, "-")
+	if !ok {
+		return 0, 0, false
+	}
+	startStr = strings.TrimSpace(startStr)
+	endStr = strings.TrimSpace(endStr)
+	if startStr == "" {
+		suffix, err := strconv.ParseInt(endStr, 10, 64)
+		if err != nil || suffix <= 0 || size <= 0 {
+			return 0, 0, false
+		}
+		if suffix > size {
+			suffix = size
+		}
+		return size - suffix, size - 1, true
+	}
+	start, err := strconv.ParseInt(startStr, 10, 64)
+	if err != nil || start < 0 || start >= size {
+		return 0, 0, false
+	}
+	if endStr == "" {
+		return start, size - 1, true
+	}
+	end, err := strconv.ParseInt(endStr, 10, 64)
+	if err != nil || end < start {
+		return 0, 0, false
+	}
+	if end >= size {
+		end = size - 1
+	}
+	return start, end, true
 }
 
 func iamPolicyHasPublicMembers(policy authz.Policy) bool {

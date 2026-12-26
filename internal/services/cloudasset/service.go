@@ -27,10 +27,11 @@ type principalFunc = restlab.PrincipalFrom
 
 // Mount registers Cloud Asset Inventory REST routes.
 // Colon custom methods live in the last path segment (ServeMux cannot embed ':').
-// Project-scoped POST :exportAssets is also reachable via CRM's POST /v1/projects/{project}
+// Project-scoped GET /v1/projects/{project} is owned by Cloud Resource Manager's
+// v1 dispatcher, which forwards colon actions to HandleProjectGET. Project-scoped
+// POST :exportAssets is also reachable via CRM's POST /v1/projects/{project}
 // dispatcher (HandleProjectExport) because that pattern is already owned by getAncestry.
 func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
-	mux.HandleFunc("GET /v1/projects/{project}", restlab.Wrap(principalFrom, s.projectGETColon))
 	mux.HandleFunc("GET /v1/folders/{folder}", restlab.Wrap(principalFrom, s.folderGETColon))
 	mux.HandleFunc("GET /v1/organizations/{organization}", restlab.Wrap(principalFrom, s.orgGETColon))
 
@@ -54,6 +55,15 @@ func HandleProjectExport(w http.ResponseWriter, r *http.Request, st *store.Store
 	svc.exportAssets(w, r, p, "projects/"+projectID, projectID)
 }
 
+// HandleProjectGET serves GET .../projects/{project}:searchAllResources or
+// :batchGetAssetsHistory for project parents. Wired from Cloud Resource
+// Manager's GET /v1/projects/{project} dispatcher, which also serves plain v1
+// project get for gcloud projects describe.
+func HandleProjectGET(w http.ResponseWriter, r *http.Request, st *store.Store, eval *authz.Evaluator, projectID, action string, p authn.Principal) {
+	svc := &Service{Store: st, Authz: eval}
+	svc.projectGETAction(w, r, p, projectID, action)
+}
+
 func splitColon(seg string) (id, action string) {
 	if i := strings.IndexByte(seg, ':'); i >= 0 {
 		return seg[:i], seg[i+1:]
@@ -61,9 +71,7 @@ func splitColon(seg string) (id, action string) {
 	return seg, ""
 }
 
-func (s *Service) projectGETColon(w http.ResponseWriter, r *http.Request, p authn.Principal) {
-	raw := r.PathValue("project")
-	projectID, action := splitColon(raw)
+func (s *Service) projectGETAction(w http.ResponseWriter, r *http.Request, p authn.Principal, projectID, action string) {
 	if projectID == "" || action == "" {
 		gcperrors.InvalidArgument(w, "expected projects/{project}:searchAllResources or :batchGetAssetsHistory")
 		return
@@ -75,7 +83,7 @@ func (s *Service) projectGETColon(w http.ResponseWriter, r *http.Request, p auth
 	case "batchGetAssetsHistory":
 		s.batchGetAssetsHistory(w, r, p, parent, projectID)
 	default:
-		gcperrors.InvalidArgument(w, "unknown cloudasset v1 project method")
+		gcperrors.NotFound(w, "Requested entity was not found.")
 	}
 }
 
@@ -93,7 +101,7 @@ func (s *Service) folderGETColon(w http.ResponseWriter, r *http.Request, p authn
 	case "batchGetAssetsHistory":
 		s.batchGetAssetsHistory(w, r, p, parent, "")
 	default:
-		gcperrors.InvalidArgument(w, "unknown cloudasset v1 folder method")
+		gcperrors.NotFound(w, "Requested entity was not found.")
 	}
 }
 
@@ -111,7 +119,7 @@ func (s *Service) orgGETColon(w http.ResponseWriter, r *http.Request, p authn.Pr
 	case "batchGetAssetsHistory":
 		s.batchGetAssetsHistory(w, r, p, parent, "")
 	default:
-		gcperrors.InvalidArgument(w, "unknown cloudasset v1 organization method")
+		gcperrors.NotFound(w, "Requested entity was not found.")
 	}
 }
 
@@ -551,11 +559,11 @@ func assetJSON(a store.InventoryAsset) map[string]any {
 		"name":      a.Name,
 		"assetType": a.AssetType,
 		"resource": map[string]any{
-			"version":          "v1",
-			"discoveryName":    discoveryName(a.AssetType),
-			"parent":           "//cloudresourcemanager.googleapis.com/projects/" + a.ProjectID,
-			"data":             data,
-			"location":         a.Location,
+			"version":       "v1",
+			"discoveryName": discoveryName(a.AssetType),
+			"parent":        "//cloudresourcemanager.googleapis.com/projects/" + a.ProjectID,
+			"data":          data,
+			"location":      a.Location,
 		},
 	}
 }

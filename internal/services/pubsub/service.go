@@ -435,11 +435,7 @@ func (s *Service) deliverPush(copies []store.PubSubMessage) {
 // labPushOIDCJWT mints an RS256 lab JWT for push Authorization (jose; rejects alg=none).
 // Claims: aud, email, sub. Signed with the stable lab OIDC key.
 func labPushOIDCJWT(serviceAccountEmail, audience string) string {
-	token, err := jwtutil.SignLabOIDCRS256(map[string]any{
-		"aud":   audience,
-		"email": serviceAccountEmail,
-		"sub":   serviceAccountEmail,
-	})
+	token, err := jwtutil.SignServiceAccountOIDC(serviceAccountEmail, audience, time.Now().UTC())
 	if err != nil {
 		return ""
 	}

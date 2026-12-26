@@ -26,12 +26,12 @@ type RunService struct {
 	TrafficJSON     string
 	// ContainerID, NestedHost, and NestedPort are set when a long-lived nested
 	// HTTP container backs the service (engine hostname and published host port).
-	ContainerID string
-	NestedHost  string
-	NestedPort          int
-	InvokerIamDisabled  bool
-	CreatedAt           string
-	UpdatedAt           string
+	ContainerID        string
+	NestedHost         string
+	NestedPort         int
+	InvokerIamDisabled bool
+	CreatedAt          string
+	UpdatedAt          string
 }
 
 // RunRevision is a Cloud Run revision metadata row.
@@ -103,14 +103,14 @@ type CloudTasksQueue struct {
 
 // CloudTask is a Cloud Tasks task row (OIDC/OAuth tokens stripped from http_request_json).
 type CloudTask struct {
-	Name                      string
-	QueueName                 string
-	ScheduleTime              string
-	CreateTime                string
-	HTTPRequestJSON           string
-	AppEngineHTTPRequestJSON  string
-	DispatchCount             int
-	ResponseCount             int
+	Name                     string
+	QueueName                string
+	ScheduleTime             string
+	CreateTime               string
+	HTTPRequestJSON          string
+	AppEngineHTTPRequestJSON string
+	DispatchCount            int
+	ResponseCount            int
 }
 
 // CreateRunService inserts a service and its first revision.
@@ -976,8 +976,8 @@ func (s *Store) MarkSchedulerJobAttempt(name string) error {
 	now := time.Now().UTC()
 	next := NextCronRunRFC3339(job.Schedule, job.TimeZone, now)
 	_, err = s.db.Exec(
-		`UPDATE scheduler_jobs SET last_attempt_time = ?, next_run_time = ?, updated_at = ? WHERE name = ?`,
-		now.Format(time.RFC3339Nano), next, now.Format(time.RFC3339Nano), name,
+		`UPDATE scheduler_jobs SET last_attempt_time = ?, next_run_time = ? WHERE name = ?`,
+		now.Format(time.RFC3339Nano), next, name,
 	)
 	if err != nil {
 		return fmt.Errorf("mark scheduler attempt: %w", err)

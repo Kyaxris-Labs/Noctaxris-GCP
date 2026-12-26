@@ -13,8 +13,12 @@ import (
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/jwtutil"
 )
 
-// ErrUnauthenticated is returned when Bearer credentials are missing or invalid.
+// ErrUnauthenticated is returned when Bearer credentials are missing.
 var ErrUnauthenticated = errors.New("unauthenticated")
+
+// ErrInvalidToken is returned when a supplied Bearer credential is malformed,
+// unknown, or expired.
+var ErrInvalidToken = errors.New("invalid authentication credentials")
 
 // Principal is an authenticated caller.
 type Principal struct {
@@ -45,7 +49,7 @@ type Authenticator struct {
 
 // AuthenticateRequest extracts and validates the Bearer token from r.
 func (a *Authenticator) AuthenticateRequest(r *http.Request) (Principal, error) {
-	raw := r.Header.Get("Authorization")
+	raw := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(raw, "Basic ") && (r.URL.Path == "/v2" || strings.HasPrefix(r.URL.Path, "/v2/")) {
 		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(raw, "Basic ")))
 		if err == nil {
@@ -54,13 +58,19 @@ func (a *Authenticator) AuthenticateRequest(r *http.Request) (Principal, error) 
 				return a.AuthenticateToken(strings.TrimSpace(pass))
 			}
 		}
+		return Principal{}, ErrInvalidToken
+	}
+	if raw == "" {
+		if token := strings.TrimSpace(r.URL.Query().Get("access_token")); token != "" {
+			return a.AuthenticateToken(token)
+		}
 		return Principal{}, ErrUnauthenticated
 	}
-	const prefix = "Bearer "
-	if !strings.HasPrefix(raw, prefix) {
+	const prefix = "bearer "
+	if len(raw) < len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
 		return Principal{}, ErrUnauthenticated
 	}
-	token := strings.TrimSpace(strings.TrimPrefix(raw, prefix))
+	token := strings.TrimSpace(raw[len(prefix):])
 	if token == "" {
 		return Principal{}, ErrUnauthenticated
 	}
@@ -83,7 +93,7 @@ func (a *Authenticator) AuthenticateToken(token string) (Principal, error) {
 		if p, ok := identityToolkitPrincipalWithStatus(token, a.ToolkitUsers); ok {
 			return p, nil
 		}
-		return Principal{}, ErrUnauthenticated
+		return Principal{}, ErrInvalidToken
 	}
 	now := time.Now().UTC()
 	if a.Now != nil {
@@ -100,7 +110,7 @@ func (a *Authenticator) AuthenticateToken(token string) (Principal, error) {
 		if p, ok := identityToolkitPrincipalWithStatus(token, a.ToolkitUsers); ok {
 			return p, nil
 		}
-		return Principal{}, ErrUnauthenticated
+		return Principal{}, ErrInvalidToken
 	}
 	return Principal{Email: email, IsRoot: false}, nil
 }
@@ -205,8 +215,10 @@ func IsPublicPath(raw string, stripProduct bool) bool {
 	case "/_lab/health", "/_lab/ready", "/_lab/version":
 		return stripProduct
 	case "/v1/token", // STS token exchange (subject_token authenticates)
-		"/token",        // OAuth2 SA key JWT grant (assertion authenticates)
-		"/oauth2/token": // accounts.google.com OAuth2 token alias (assertion authenticates)
+		"/token",                               // OAuth2 SA key JWT grant (assertion authenticates)
+		"/oauth2/token",                        // accounts.google.com OAuth2 token alias (assertion authenticates)
+		"/v2/token",                            // Docker Registry v2 Bearer token grant (Basic/Bearer authenticates)
+		"/securetoken.googleapis.com/v1/token": // Identity Toolkit refresh-token exchange
 		return true
 	default:
 		// Lab HTTP catcher accept + dump (Pub/Sub / Eventarc / Scheduler / Tasks theatre).

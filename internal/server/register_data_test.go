@@ -711,12 +711,8 @@ func TestPubSubOIDCPushCatcher(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("modifyPushConfig: %d %s", rec.Code, rec.Body.String())
 	}
-	var modded map[string]any
-	_ = json.Unmarshal(rec.Body.Bytes(), &modded)
-	mpc, _ := modded["pushConfig"].(map[string]any)
-	moidc, _ := mpc["oidcToken"].(map[string]any)
-	if moidc["serviceAccountEmail"] != "other@"+project+".iam.gserviceaccount.com" || moidc["audience"] != "https://other.example" {
-		t.Fatalf("modifyPushConfig oidc round-trip: %#v", modded["pushConfig"])
+	if strings.TrimSpace(rec.Body.String()) != "{}" {
+		t.Fatalf("modifyPushConfig response = %q, want {}", rec.Body.String())
 	}
 
 	get := httptest.NewRequest(http.MethodGet, "/v1/projects/"+project+"/subscriptions/oidc-sub", nil)
@@ -730,7 +726,7 @@ func TestPubSubOIDCPushCatcher(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	gpc, _ := got["pushConfig"].(map[string]any)
 	goidc, _ := gpc["oidcToken"].(map[string]any)
-	if goidc["audience"] != "https://other.example" {
+	if goidc["serviceAccountEmail"] != "other@"+project+".iam.gserviceaccount.com" || goidc["audience"] != "https://other.example" {
 		t.Fatalf("get oidcToken stripped or wrong: %#v", got["pushConfig"])
 	}
 }

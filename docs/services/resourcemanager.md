@@ -15,11 +15,17 @@ and search, and TagKeys / TagBindings lite.
 | Create project (lab-lite) | `POST` | `/v3/projects` (`projectId`, optional `displayName`, `parent` stored) |
 | Seed standalone project | `POST` | `/_noctaxris-gcp/lab/projects:seedStandalone` (only when `NOCTAXRIS_GCP_LAB_STANDALONE` is `1` or `true`) |
 | Get project | `GET` | `/v3/projects/{project}` |
+| Get project (v1) | `GET` | `/v1/projects/{project}` (`projectNumber`, `projectId`, `lifecycleState`, `name`, v1 `parent`) |
 | Patch project | `PATCH` | `/v3/projects/{project}` |
 | Get IAM policy | `POST` | `/v3/projects/{project}:getIamPolicy` |
 | Set IAM policy | `POST` | `/v3/projects/{project}:setIamPolicy` |
 | Test IAM permissions | `POST` | `/v3/projects/{project}:testIamPermissions` |
 | Get ancestry (theatre) | `POST` | `/v1/projects/{project}:getAncestry` |
+
+`GET /v1/projects/{project}` serves the v1 Project JSON used by `gcloud projects
+describe`. The same path dispatches Cloud Asset Inventory v1 project colon
+methods (`:searchAllResources`, `:batchGetAssetsHistory`) before falling back to
+project get; unknown actions return `NOT_FOUND`.
 | Get organization | `GET` | `/v3/organizations/{organization}` |
 | Org get IAM policy | `POST` | `/v3/organizations/{organization}:getIamPolicy` |
 | Org set IAM policy | `POST` | `/v3/organizations/{organization}:setIamPolicy` |
@@ -56,10 +62,17 @@ body `parent`, default `organizations/noctaxris-gcp-org`),
 List authorizes `resourcemanager.projects.list` on the `parent` query when one
 is set, and on `projects/-` when it is omitted. The response includes a project
 only when its stored parent is that query value, or when the query is
-`projects/{that project}`. An empty-parent project is not listed under the lab
-organization. Search still authorizes against `projects/-`. Folder list/create
-authorize against the `parent` resource; move checks
-the folder and `destinationParent`. Folder search authorizes against `folders/-`.
+`projects/{that project}`. List and search then keep only projects the caller
+can read (`resourcemanager.projects.get` or `list` on the project, or root),
+support `pageSize`/`pageToken` with `nextPageToken`, and do not let one
+project's grant expose sibling projects. `filter` on the v3 and v1 project list
+supports `id`/`projectId`, `name`, `displayName`, `state`/`lifecycleState`,
+`parent`, and `labels.<key>` terms (case-insensitive AND composition); invalid
+filter fields return HTTP 400. An empty-parent project is not listed under the
+lab organization. Search (`POST` or `GET /v3/projects:search`) requires an
+authenticated principal and filters results the same way. Folder list/create
+authorize against the `parent` resource; move checks the folder and
+`destinationParent`. Folder search authorizes against `folders/-`.
 Tag key create/list authorize against the TagKey `parent`; tag binding create/list
 authorize against the binding `parent`. The root principal bypasses IAM
 evaluation. `testIamPermissions` returns the subset of requested permissions the

@@ -4,6 +4,7 @@ package compute
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -158,19 +159,21 @@ func (c *Client) RunLabOneShot(ctx context.Context, imageRef string) (OneShotRes
 
 // BuildStepRun is one Cloud Build step for nested engine execution.
 type BuildStepRun struct {
-	Image      string
-	Entrypoint string
-	Cmd        []string
-	Env        []string
-	Script     string
-	ExtraHosts []string
+	Image       string
+	Entrypoint  string
+	Cmd         []string
+	Env         []string
+	Script      string
+	ExtraHosts  []string
+	NetworkName string
 }
 
 // RunBuildStep pulls (if needed) and runs one allowlisted build step.
 // Host docker.sock is never mounted. Network stays the engine default (not
-// "none") so steps can dial the API. ExtraHosts is applied when non-empty
-// (host.docker.internal:host-gateway). Cloud Build still gates destinations
-// with httpegress.
+// "none") so steps can dial the API, or joins a per-build network when
+// NetworkName is set (Cloud Build metadata shim + step isolation). ExtraHosts
+// is applied when non-empty (host.docker.internal:host-gateway). Cloud Build
+// still gates destinations with httpegress.
 func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotResult, error) {
 	if !c.Enabled() {
 		return OneShotResult{}, fmt.Errorf("compute: engine disabled (NOCTAXRIS_GCP_DOCKER_HOST empty)")
@@ -188,7 +191,7 @@ func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotRe
 	if err := c.Ping(ctx); err != nil {
 		return OneShotResult{}, err
 	}
-	if err := c.pullImage(ctx, ref); err != nil {
+	if err := c.ensureImage(ctx, ref); err != nil {
 		return OneShotResult{}, err
 	}
 
@@ -205,6 +208,9 @@ func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotRe
 		AutoRemove: false,
 		Sysctls:    LabNetSysctls(),
 	}
+	if strings.TrimSpace(step.NetworkName) != "" {
+		hostCfg.NetworkMode = container.NetworkMode(strings.TrimSpace(step.NetworkName))
+	}
 	if len(step.ExtraHosts) > 0 {
 		hostCfg.ExtraHosts = step.ExtraHosts
 	}
@@ -214,6 +220,7 @@ func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotRe
 			Entrypoint: entrypoint,
 			Cmd:        cmd,
 			Env:        step.Env,
+			WorkingDir: "/workspace",
 			Tty:        false,
 		},
 		HostConfig: hostCfg,
@@ -570,10 +577,30 @@ func (c *Client) pullImage(ctx context.Context, ref string) error {
 	return nil
 }
 
-// Docker multiplexes stdout/stderr with an 8-byte header per frame; strip when present.
+// Docker multiplexes stdout/stderr with an 8-byte header per frame; strip all
+// frames when present. Plain (unframed) output is returned unchanged.
 func stripDockerLogHeader(b []byte) string {
-	if len(b) >= 8 && (b[0] == 1 || b[0] == 2) {
-		return string(b[8:])
+	if len(b) < 8 || !dockerLogHeaderAt(b, 0) {
+		return string(b)
 	}
-	return string(b)
+	out := make([]byte, 0, len(b))
+	for off := 0; off < len(b); {
+		if off+8 > len(b) || !dockerLogHeaderAt(b, off) {
+			return string(b)
+		}
+		size := int(binary.BigEndian.Uint32(b[off+4 : off+8]))
+		start := off + 8
+		end := start + size
+		if size < 0 || end > len(b) {
+			return string(b)
+		}
+		out = append(out, b[start:end]...)
+		off = end
+	}
+	return string(out)
+}
+
+func dockerLogHeaderAt(b []byte, off int) bool {
+	return off+8 <= len(b) && (b[off] == 1 || b[off] == 2) &&
+		b[off+1] == 0 && b[off+2] == 0 && b[off+3] == 0
 }

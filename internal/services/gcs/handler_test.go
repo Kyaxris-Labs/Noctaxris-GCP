@@ -547,7 +547,7 @@ func TestGCSMediaLinkAndDownloadAlias(t *testing.T) {
 		t.Fatalf("mediaLink host = %q", mediaLink)
 	}
 	selfLink, _ := uploaded["selfLink"].(string)
-	if selfLink != "/storage/v1/b/media-h/o/dir%2Fnested.txt" {
+	if selfLink != "http://"+host+"/storage/v1/b/media-h/o/dir%2Fnested.txt" {
 		t.Fatalf("selfLink = %q", selfLink)
 	}
 	gen, _ := uploaded["generation"].(string)

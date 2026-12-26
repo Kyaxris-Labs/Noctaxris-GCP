@@ -17,10 +17,12 @@ REST v1 on `:4588`:
 | Method | Path |
 |--------|------|
 | `POST` | `/v1/projects/{p}/locations/{loc}/repositories?repositoryId=` |
+| `GET` | `/v1/projects/{p}/locations` |
 | `GET` | `/v1/projects/{p}/locations/{loc}/repositories` |
 | `GET`/`PATCH`/`DELETE` | `/v1/projects/{p}/locations/{loc}/repositories/{repo}` |
 | `GET` or `POST` | `.../repositories/{repo}:getIamPolicy` |
-| `POST` | `.../repositories/{repo}:setIamPolicy` |
+| `POST` | `.../repositories/{repo}:setIamPolicy` / `:testIamPermissions` |
+| `GET` | `.../repositories/{repo}/dockerImages` |
 | `GET` | `.../repositories/{repo}/files` |
 | `POST` | `.../repositories/{repo}/packages?packageId=` |
 | `GET`/`DELETE` | `.../packages/{pkg}` |
@@ -32,9 +34,14 @@ REST v1 on `:4588`:
 
 Create body may include `format` (default `DOCKER`), `description`, `labels`, and
 `mode`. PATCH accepts `updateMask` for `description` and `labels`. Colon methods
-use `splitColonAction`. REST `:setIamPolicy` requires a top-level `policy`
-object; a body without `policy` returns HTTP 400 and leaves the stored policy
-unchanged.
+use `splitColonAction`. REST `:setIamPolicy` requires a top-level `policy` object;
+a body without `policy` returns HTTP 400 and leaves the stored policy unchanged.
+Repository IAM policies enforce etag concurrency. Repository
+`:testIamPermissions` rejects wildcard permissions and returns an empty list for
+a missing repository; package and version lists return 404 when the parent
+repository or package is missing. `GET /v1/projects/{p}/locations` lists Artifact
+Registry locations, and `GET .../repositories/{repo}/dockerImages` lists Docker
+images for the repository (404 when the repository is missing).
 
 ### Registry V2 (same `:4588`)
 
@@ -47,13 +54,14 @@ registry catch-all.
 
 | Method | Path | Result |
 |--------|------|--------|
-| `GET`/`HEAD` | `/v2/` | `200` `{}` plus `Docker-Distribution-API-Version: registry/2.0` |
+| `GET`/`HEAD` | `/v2/` | `200` `{}` plus `Docker-Distribution-API-Version: registry/2.0` (authenticated ping) |
+| `GET` | `/v2/token` | `200` token exchange (`token`/`access_token` reflect the supplied credential) |
 | `POST` | `/v2/{name...}/blobs/uploads/` | `202` `Location` (uuid) |
 | `PUT` | `/v2/{name...}/blobs/uploads/{uuid}?digest=sha256:...` | `201`; blob stored by digest |
 | `HEAD`/`GET` | `/v2/{name...}/blobs/{digest}` | blob bytes |
 | `PUT` | `/v2/{name...}/manifests/{reference}` | `201` plus `Docker-Content-Digest` |
-| `HEAD`/`GET` | `/v2/{name...}/manifests/{reference}` | tag or digest |
-| `GET` | `/v2/{name...}/tags/list` | `{"name":"…","tags":[...]}` |
+| `HEAD`/`GET` | `/v2/{name...}/manifests/{reference}` | tag or digest (unknown image returns 404) |
+| `GET` | `/v2/{name...}/tags/list` | `{"name":"…","tags":[...]}`; supports `n` / `last` with `Link` pagination and returns 404 for an unknown repository |
 
 A manifest PUT upserts v1 package/version rows so `listPackages` /
 `listVersions` / `listFiles` show the digest. `files.list` `sizeBytes` is the
@@ -64,7 +72,12 @@ stored blob length when that digest exists; otherwise `"0"`.
 Repository-scoped methods use `EvaluateAny` on the repository resource name
 first, then `projects/{project}`:
 
-- `artifactregistry.repositories.create|get|list|update|delete|getIamPolicy|setIamPolicy`
+- Repository-scoped methods use `EvaluateAny` on the repository resource name
+first, then `projects/{project}`:
+
+- `artifactregistry.repositories.create|get|list|update|delete|getIamPolicy|setIamPolicy|testIamPermissions|downloadArtifacts|uploadArtifacts`
+- `artifactregistry.locations.list` (project-scoped)
+- `artifactregistry.dockerimages.list|get|create` (repository-scoped)
 - `artifactregistry.packages.create|get|list|delete`
 - `artifactregistry.versions.create|get|list|delete`
 - `artifactregistry.files.list`
@@ -80,18 +93,22 @@ routes also accept Docker-style HTTP Basic credentials: username
 `oauth2accesstoken`, `oauth2`, or `_token`, with the lab token as the password.
 A valid Basic credential resolves to the same principal as
 `Authorization: Bearer <token>`. Missing, malformed, or unknown credentials
-return `401` with `WWW-Authenticate: Bearer`. Denied is `403`.
+return `401` with a Docker Bearer challenge naming the request-host
+`/v2/token` realm, service, and repository scope (or `registry:catalog:*`).
+Denied is `403`.
 
 The first path segment of `name` is the project when it matches a CRM project
 row; otherwise the default project is `noctaxris-gcp-local`.
 
 | Access | Permissions (OR) |
 |--------|------------------|
-| pull (`GET`/`HEAD` `/v2/`, manifests, blobs, tags list) | `artifactregistry.repositories.downloadArtifacts` or `artifactregistry.dockerimages.get` |
+| pull (manifests, blobs, tags list) | `artifactregistry.repositories.downloadArtifacts` or `artifactregistry.dockerimages.get` |
 | push (`POST` uploads, `PUT` blob/manifest) | `artifactregistry.repositories.uploadArtifacts` or `artifactregistry.dockerimages.create` |
 
-`GET /v2/` with a valid Bearer or Basic credential that has pull permission
-returns `200` on an empty registry (docker login ping).
+`GET /v2/` is an authenticated ping: any valid Bearer or Basic credential gets
+`200 {}` (docker login check), independent of repository IAM. `GET /v2/token`
+returns a token response echoing the supplied credential. `GET /v2/_catalog` is
+unregistered and returns `404 NAME_UNKNOWN`.
 
 ## Emulator limits
 

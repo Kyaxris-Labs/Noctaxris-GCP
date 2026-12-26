@@ -112,6 +112,25 @@ func buildName(project, location, id string) string {
 	return fmt.Sprintf("projects/%s/locations/%s/builds/%s", project, location, id)
 }
 
+// buildLogURL points at the buffered logs endpoint of the same API listener
+// the client used. Real Cloud Build returns a Cloud Logging/Console URL; a
+// host-relative API URL keeps the emulator log link usable without rewriting
+// the loopback address returned to remote clients.
+func buildLogURL(r *http.Request, name string) string {
+	scheme := "http"
+	host := ""
+	if r != nil {
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		host = strings.TrimSpace(r.Host)
+	}
+	if host == "" {
+		host = "127.0.0.1:4588"
+	}
+	return fmt.Sprintf("%s://%s/v1/%s/logs", scheme, host, name)
+}
+
 func triggerName(project, location, id string) string {
 	if location == "" || location == "global" {
 		return fmt.Sprintf("projects/%s/triggers/%s", project, id)
@@ -155,7 +174,7 @@ func (s *Service) createBuild(w http.ResponseWriter, r *http.Request, p authn.Pr
 		logURL = strings.TrimSpace(v)
 	}
 	if logURL == "" {
-		logURL = fmt.Sprintf("http://127.0.0.1:4588/v1/%s/logs", name)
+		logURL = buildLogURL(r, name)
 	}
 	created, err := s.Store.CreateCbBuild(store.CbBuild{
 		Name: name, ProjectID: project, Location: location, BuildID: buildID,
@@ -201,12 +220,22 @@ func (s *Service) listBuilds(w http.ResponseWriter, r *http.Request, p authn.Pri
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
+	offset, limit, perr := restlab.ParsePageParams(r, 100, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	// Real GCP: any principal with cloudbuild.builds.list sees all project builds.
 	items := make([]map[string]any, 0, len(list))
 	for _, b := range list {
 		items = append(items, toBuildJSON(b))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"builds": items})
+	page, next := restlab.PageSlice(items, offset, limit)
+	out := map[string]any{"builds": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Service) getBuildGlobal(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -388,7 +417,7 @@ func (s *Service) retryBuild(w http.ResponseWriter, r *http.Request, p authn.Pri
 		Name: newName, ProjectID: project, Location: retryLoc, BuildID: buildID,
 		Status: "WORKING", StatusDetail: "retry of " + src.BuildID, BuildJSON: src.BuildJSON,
 		CreatorEmail: p.Email, SeedVisible: seedVisibleForPrincipal(p, cfg),
-		LogURL: fmt.Sprintf("http://127.0.0.1:4588/v1/%s/logs", newName),
+		LogURL: buildLogURL(r, newName),
 	})
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -654,7 +683,7 @@ func (s *Service) runTrigger(w http.ResponseWriter, r *http.Request, p authn.Pri
 		Name: name, ProjectID: project, Location: "global", BuildID: buildID,
 		Status: "WORKING", StatusDetail: "trigger run (no webhook)", BuildJSON: string(raw),
 		CreatorEmail: p.Email, SeedVisible: seedVisibleForPrincipal(p, buildCfg),
-		LogURL: fmt.Sprintf("http://127.0.0.1:4588/v1/%s/logs", name),
+		LogURL: buildLogURL(r, name),
 	})
 	if err != nil {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
@@ -770,7 +799,11 @@ func toBuildJSON(b store.CbBuild) map[string]any {
 		out["finishTime"] = b.FinishTime
 	}
 	out["logUrl"] = b.LogURL
-	out["projectNumber"] = b.ProjectNumber
+	projectNumber := b.ProjectNumber
+	if projectNumber == "" || projectNumber == "0" {
+		projectNumber = store.LabProjectNumber(b.ProjectID)
+	}
+	out["projectNumber"] = projectNumber
 	return out
 }
 

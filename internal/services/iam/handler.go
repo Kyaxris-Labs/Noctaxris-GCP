@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -21,6 +22,7 @@ import (
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authn"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/authz"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/jwtutil"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/restlab"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 )
@@ -165,11 +167,21 @@ func (h *Handler) listServiceAccounts(w http.ResponseWriter, r *http.Request) {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
+	offset, limit, perr := restlab.ParsePageParams(r, 50, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	accounts := make([]map[string]any, 0, len(list))
 	for _, sa := range list {
 		accounts = append(accounts, saJSON(sa))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
+	page, next := restlab.PageSlice(accounts, offset, limit)
+	out := map[string]any{"accounts": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) getServiceAccount(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +273,7 @@ func (h *Handler) serviceAccountPost(w http.ResponseWriter, r *http.Request) {
 	raw := decodeAccount(r.PathValue("account"))
 	account, action := splitColonAction(raw)
 	if account == "" || action == "" {
-		gcperrors.InvalidArgument(w, "expected serviceAccounts/{account}:enable|disable|undelete|signBlob|signJwt|generateAccessToken|getIamPolicy|setIamPolicy|testIamPermissions")
+		gcperrors.InvalidArgument(w, "expected serviceAccounts/{account}:enable|disable|undelete|signBlob|signJwt|generateAccessToken|generateIdToken|getIamPolicy|setIamPolicy|testIamPermissions")
 		return
 	}
 	projectResource := "projects/" + projectID
@@ -322,6 +334,8 @@ func (h *Handler) serviceAccountPost(w http.ResponseWriter, r *http.Request) {
 		h.signJwt(w, r, projectResource, sa)
 	case "generateAccessToken":
 		h.generateAccessToken(w, r, projectResource, sa)
+	case "generateIdToken":
+		h.generateIdToken(w, r, projectResource, sa)
 	case "getIamPolicy":
 		h.getIamPolicy(w, r, projectResource, saResource)
 	case "setIamPolicy":
@@ -413,6 +427,119 @@ func (h *Handler) generateAccessToken(w http.ResponseWriter, r *http.Request, pr
 	})
 }
 
+// generateIdToken mints a Google-shaped RS256 OIDC ID token for the target SA.
+// Authz requires iam.serviceAccounts.getOpenIdToken on the SA resource or parent project.
+func (h *Handler) generateIdToken(w http.ResponseWriter, r *http.Request, projectResource string, sa store.ServiceAccount) {
+	saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", sa.ProjectID, sa.Email)
+	p, ok := h.principal(r)
+	if !ok {
+		gcperrors.Unauthenticated(w, "")
+		return
+	}
+	allowed, err := h.Authz.EvaluateAny(p.Email, p.IsRoot, "iam.serviceAccounts.getOpenIdToken", saResource, projectResource)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if !allowed {
+		gcperrors.PermissionDenied(w, "")
+		return
+	}
+	if !h.checkVPCSCCredentials(w, p, sa) {
+		return
+	}
+	if sa.Disabled {
+		gcperrors.WriteREST(w, http.StatusBadRequest, gcperrors.StatusFailedPrecondition, "service account is disabled")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		gcperrors.InvalidArgument(w, "unable to read body")
+		return
+	}
+	var req struct {
+		Delegates                  []string `json:"delegates"`
+		Audience                   string   `json:"audience"`
+		IncludeEmail               bool     `json:"includeEmail"`
+		OrganizationNumberIncluded bool     `json:"organizationNumberIncluded"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			gcperrors.InvalidArgument(w, "invalid JSON body")
+			return
+		}
+	}
+	_ = req.Delegates // accepted, not enforced (lab theatre)
+	audience := strings.TrimSpace(req.Audience)
+	if audience == "" {
+		gcperrors.InvalidArgument(w, "audience is required")
+		return
+	}
+	var orgNumber any
+	if req.OrganizationNumberIncluded {
+		orgNumber, err = h.serviceAccountOrganizationNumber(sa)
+		if err != nil {
+			gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+			return
+		}
+	}
+	token, err := jwtutil.SignServiceAccountIDToken(jwtutil.ServiceAccountIDTokenOptions{
+		Subject:                   sa.UniqueID,
+		Email:                     sa.Email,
+		Audience:                  audience,
+		IncludeEmail:              req.IncludeEmail,
+		IncludeOrganizationNumber: req.OrganizationNumberIncluded,
+		OrganizationNumber:        orgNumber,
+		Now:                       h.now().UTC(),
+	})
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": token})
+}
+
+// serviceAccountOrganizationNumber returns the numeric organization number of
+// the organization above the service account's project, or nil when the
+// project has no organization parent.
+func (h *Handler) serviceAccountOrganizationNumber(sa store.ServiceAccount) (any, error) {
+	project, ok, err := h.Store.GetProject(sa.ProjectID)
+	if err != nil || !ok {
+		return nil, err
+	}
+	cur := strings.TrimSpace(project.Parent)
+	seen := map[string]bool{}
+	for depth := 0; depth < 32 && cur != ""; depth++ {
+		if seen[cur] {
+			break
+		}
+		seen[cur] = true
+		if strings.HasPrefix(cur, "organizations/") {
+			orgID := strings.TrimSpace(strings.TrimPrefix(cur, "organizations/"))
+			if orgID == "" {
+				return nil, nil
+			}
+			if n, err := strconv.ParseInt(orgID, 10, 64); err == nil && n > 0 {
+				return n, nil
+			}
+			num := store.LabOrganizationNumber(orgID)
+			if n, err := strconv.ParseInt(num, 10, 64); err == nil {
+				return n, nil
+			}
+			return nil, nil
+		}
+		next, ok, err := h.Store.CRMParent(cur)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			break
+		}
+		cur = strings.TrimSpace(next)
+	}
+	return nil, nil
+}
+
 func parseDurationSeconds(v string) (int64, bool) {
 	v = strings.TrimSpace(v)
 	if !strings.HasSuffix(v, "s") {
@@ -450,6 +577,8 @@ func (h *Handler) undeleteServiceAccount(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, saJSON(restored))
 }
 
+// signBlob signs the caller-supplied payload with the lab OIDC RSA key and
+// returns the IAM Credentials projects.serviceAccounts.signBlob response.
 func (h *Handler) signBlob(w http.ResponseWriter, r *http.Request, projectResource string, sa store.ServiceAccount) {
 	saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", sa.ProjectID, sa.Email)
 	p, ok := h.principal(r)
@@ -499,18 +628,27 @@ func (h *Handler) signBlob(w http.ResponseWriter, r *http.Request, projectResour
 			return
 		}
 	}
+	key, err := jwtutil.LabOIDCPrivateKey()
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	kid := jwtutil.LabOIDCKidForEnv()
 	sum := sha256.Sum256(raw)
-	sig := base64.StdEncoding.EncodeToString(sum[:])
+	sigBytes, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	sig := base64.StdEncoding.EncodeToString(sigBytes)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"keyId":     "lab-sha256",
-		"signature": sig,
-		// IAM Credentials API field name (same digest; not an RSA signature).
+		"keyId":      kid,
 		"signedBlob": sig,
 	})
 }
 
-// signJwt mints an unsigned lab JWT (alg=none, empty signature). Not real asymmetric signing.
-// Shape matches IAM Credentials projects.serviceAccounts.signJwt (payload + keyId + signedJwt).
+// signJwt signs the serialized JWT payload claims with the lab OIDC RSA key.
+// Shape matches IAM Credentials projects.serviceAccounts.signJwt.
 func (h *Handler) signJwt(w http.ResponseWriter, r *http.Request, projectResource string, sa store.ServiceAccount) {
 	saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", sa.ProjectID, sa.Email)
 	p, ok := h.principal(r)
@@ -568,11 +706,20 @@ func (h *Handler) signJwt(w http.ResponseWriter, r *http.Request, projectResourc
 			return
 		}
 	}
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT","kid":"lab-none"}`))
-	mid := base64.RawURLEncoding.EncodeToString([]byte(payload))
+	key, err := jwtutil.LabOIDCPrivateKey()
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	kid := jwtutil.LabOIDCKidForEnv()
+	signed, err := jwtutil.SignRS256([]byte(payload), key, kid)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"keyId":     "lab-none",
-		"signedJwt": header + "." + mid + ".",
+		"keyId":     kid,
+		"signedJwt": signed,
 	})
 }
 
@@ -594,6 +741,10 @@ func jsonNumberAsInt64(v any) (int64, bool) {
 
 func (h *Handler) getIamPolicy(w http.ResponseWriter, r *http.Request, projectResource, saResource string) {
 	if _, ok := h.require(w, r, "iam.serviceAccounts.getIamPolicy", projectResource); !ok {
+		return
+	}
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
 	}
 	raw, ok, err := h.Store.GetIAMPolicyJSON(saResource)
@@ -631,10 +782,13 @@ func (h *Handler) setIamPolicy(w http.ResponseWriter, r *http.Request, projectRe
 		return
 	}
 	if err := h.Store.PutIAMPolicyJSON(saResource, *req.Policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, *req.Policy)
+	restlab.WriteStoredPolicy(w, h.Store, saResource)
 }
 
 func (h *Handler) testIamPermissions(w http.ResponseWriter, r *http.Request, saResource string) {

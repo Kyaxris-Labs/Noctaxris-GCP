@@ -27,7 +27,7 @@ const EnvHTTPAllowlist = "NOCTAXRIS_GCP_HTTP_ALLOWLIST"
 // LabHTTPCatcherPath is the in-process catcher used by unit tests and local hooks.
 const LabHTTPCatcherPath = "/_noctaxris-gcp/http-catcher"
 
-// LabHTTPCatcherAliasPath is the strip-product catcher path exposed to players.
+// LabHTTPCatcherAliasPath is the strip-product public catcher path alias.
 const LabHTTPCatcherAliasPath = "/_lab/http-catcher"
 
 // LabOIDCLabWellKnownPrefix is the public OIDC discovery/JWKS mount for STS verify self-fetch.
@@ -66,7 +66,7 @@ func Validate(endpoint string) error {
 
 // IsLabCatcher reports whether u is the in-process lab HTTP catcher sink.
 // The emulator records these deliveries without any outbound request, so the
-// path is accepted on any host and port (challenge host mappings are dynamic).
+// path is accepted on any host and port (application host mappings are dynamic).
 func IsLabCatcher(u *url.URL, scheme string) bool {
 	if u == nil {
 		return false

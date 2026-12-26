@@ -200,7 +200,6 @@ func TestEditorDeniesIAMAdminAndImpersonation(t *testing.T) {
 		"iam.serviceAccounts.signJwt",
 		"iam.serviceAccounts.actAs",
 		"iam.serviceAccounts.generateAccessToken",
-		"iam.serviceAccounts.generateIdToken",
 		"iam.serviceAccounts.implicitDelegation",
 		"iam.serviceAccounts.getOpenIdToken",
 		// Near-wildcard residual: unknown SA credential verb must fail closed.
@@ -269,7 +268,7 @@ func TestServiceAccountAdminDeniesTokenCreator(t *testing.T) {
 		"iam.serviceAccounts.signBlob",
 		"iam.serviceAccounts.signJwt",
 		"iam.serviceAccounts.generateAccessToken",
-		"iam.serviceAccounts.generateIdToken",
+		"iam.serviceAccounts.getOpenIdToken",
 		"iam.serviceAccounts.implicitDelegation",
 	} {
 		ok, err := e.Evaluate(email, false, perm, resource)
@@ -309,7 +308,7 @@ func TestSecurityAdminDeniesTokenCreator(t *testing.T) {
 		"iam.serviceAccounts.signBlob",
 		"iam.serviceAccounts.signJwt",
 		"iam.serviceAccounts.generateAccessToken",
-		"iam.serviceAccounts.generateIdToken",
+		"iam.serviceAccounts.getOpenIdToken",
 	} {
 		ok, err := e.Evaluate(email, false, perm, resource)
 		if err != nil {
@@ -370,7 +369,7 @@ func TestTokenCreatorGrantsGetAccessToken(t *testing.T) {
 		"iam.serviceAccounts.signBlob",
 		"iam.serviceAccounts.signJwt",
 		"iam.serviceAccounts.generateAccessToken",
-		"iam.serviceAccounts.generateIdToken",
+		"iam.serviceAccounts.getOpenIdToken",
 	} {
 		ok, err := e.Evaluate(caller, false, perm, saResource)
 		if err != nil {

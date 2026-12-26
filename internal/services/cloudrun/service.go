@@ -47,6 +47,8 @@ type principalFunc func(*http.Request) (authn.Principal, bool)
 // Mount registers Cloud Run v2 REST routes.
 // Colon methods (:invoke, :getIamPolicy, :setIamPolicy) are parsed from the path segment.
 func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
+	mux.HandleFunc("GET /v2/projects/{project}/locations", s.wrap(principalFrom, s.listLocations))
+	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}", s.wrap(principalFrom, s.getLocation))
 	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/services", s.wrap(principalFrom, s.listServices))
 	mux.HandleFunc("POST /v2/projects/{project}/locations/{location}/services", s.wrap(principalFrom, s.createService))
 	mux.HandleFunc("GET /v2/projects/{project}/locations/{location}/services/{service}", s.wrap(principalFrom, s.getOrInvoke))
@@ -65,8 +67,62 @@ func (s *Service) Mount(mux *http.ServeMux, principalFrom principalFunc) {
 	mux.HandleFunc("PATCH /v2/projects/{project}/locations/{location}/jobs/{job}", s.wrap(principalFrom, s.patchJob))
 	mux.HandleFunc("DELETE /v2/projects/{project}/locations/{location}/jobs/{job}", s.wrap(principalFrom, s.deleteJob))
 
+	// Keep unrecognized Cloud Run v2 resource paths on the Cloud Run JSON error
+	// surface instead of falling through to the shared /v2 Docker registry route.
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodDelete, http.MethodPut} {
+		mux.HandleFunc(method+" /v2/projects", s.wrap(principalFrom, s.cloudRunNotFound))
+		mux.HandleFunc(method+" /v2/projects/{project}", s.wrap(principalFrom, s.cloudRunNotFound))
+		mux.HandleFunc(method+" /v2/projects/{project}/{rest...}", s.wrap(principalFrom, s.cloudRunNotFound))
+		mux.HandleFunc(method+" /v2/projects/{project}/locations/{location}/{rest...}", s.wrap(principalFrom, s.cloudRunNotFound))
+	}
+
 	s.mountKnative(mux, principalFrom)
 	s.mountRunProxy(mux, principalFrom)
+}
+
+func (s *Service) cloudRunLocations() []string {
+	return []string{"us-central1", "us-east1", "us-west1", "europe-west1", "asia-east1", "asia-northeast1"}
+}
+
+func (s *Service) listLocations(w http.ResponseWriter, r *http.Request, p authn.Principal) {
+	project := r.PathValue("project")
+	if err := s.require(p, "run.services.list", project); err != nil {
+		writeAuthzErr(w, err)
+		return
+	}
+	items := make([]map[string]any, 0, 6)
+	for _, location := range s.cloudRunLocations() {
+		items = append(items, map[string]any{
+			"name":        fmt.Sprintf("projects/%s/locations/%s", project, location),
+			"locationId":  location,
+			"displayName": location,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"locations": items})
+}
+
+func (s *Service) getLocation(w http.ResponseWriter, r *http.Request, p authn.Principal) {
+	project := r.PathValue("project")
+	location := r.PathValue("location")
+	if err := s.require(p, "run.services.get", project); err != nil {
+		writeAuthzErr(w, err)
+		return
+	}
+	for _, candidate := range s.cloudRunLocations() {
+		if candidate == location {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"name":        fmt.Sprintf("projects/%s/locations/%s", project, location),
+				"locationId":  location,
+				"displayName": location,
+			})
+			return
+		}
+	}
+	gcperrors.NotFound(w, "Requested entity was not found.")
+}
+
+func (s *Service) cloudRunNotFound(w http.ResponseWriter, _ *http.Request, _ authn.Principal) {
+	gcperrors.NotFound(w, "Requested entity was not found.")
 }
 
 type handlerFunc func(w http.ResponseWriter, r *http.Request, p authn.Principal)
@@ -233,7 +289,11 @@ func (s *Service) createService(w http.ResponseWriter, r *http.Request, p authn.
 	if template == nil {
 		template = map[string]any{}
 	}
-	if !restlab.RequireServiceAccountActAs(w, s.Authz, s.Store, p, runTemplateServiceAccountEmail(template, project)) {
+	saEmail := runTemplateServiceAccountEmail(template, project)
+	if strings.EqualFold(strings.TrimSpace(saEmail), strings.TrimSpace(labtoken.DefaultComputeSAEmail(project))) {
+		_ = s.Store.EnsureServiceAccount(project, saEmail, "Compute Engine default service account")
+	}
+	if !restlab.RequireServiceAccountActAs(w, s.Authz, s.Store, p, saEmail) {
 		return
 	}
 	tplRaw, _ := json.Marshal(template)
@@ -297,6 +357,9 @@ func (s *Service) getOrInvoke(w http.ResponseWriter, r *http.Request, p authn.Pr
 		return
 	case "setIamPolicy":
 		s.setIamPolicy(w, r, p, project, location, id)
+		return
+	case "testIamPermissions":
+		s.serviceTestIamPermissions(w, r, p, project, location, id)
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -484,9 +547,55 @@ func (s *Service) listRevisions(w http.ResponseWriter, r *http.Request, p authn.
 	writeJSON(w, http.StatusOK, map[string]any{"revisions": items})
 }
 
-func (s *Service) getIamPolicy(w http.ResponseWriter, _ *http.Request, p authn.Principal, project, location, id string) {
+func (s *Service) serviceTestIamPermissions(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, id string) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		gcperrors.InvalidArgument(w, "unable to read body")
+		return
+	}
+	var req struct {
+		Permissions []string `json:"permissions"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &req); err != nil {
+			gcperrors.InvalidArgument(w, "invalid testIamPermissions body")
+			return
+		}
+	}
+	for _, permission := range req.Permissions {
+		if strings.ContainsAny(permission, "*?") || strings.TrimSpace(permission) == "" {
+			gcperrors.InvalidArgument(w, "permissions must not contain wildcards or be empty")
+			return
+		}
+	}
+	name := serviceName(project, location, id)
+	_, exists, err := s.Store.GetRunService(name)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if !exists {
+		writeJSON(w, http.StatusOK, map[string]any{"permissions": []string{}})
+		return
+	}
+	granted, err := s.Authz.TestIamPermissionsAny(p.Email, p.IsRoot, []string{name, "projects/" + project}, req.Permissions)
+	if err != nil {
+		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
+		return
+	}
+	if granted == nil {
+		granted = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"permissions": granted})
+}
+
+func (s *Service) getIamPolicy(w http.ResponseWriter, r *http.Request, p authn.Principal, project, location, id string) {
 	if err := s.require(p, "run.services.getIamPolicy", project); err != nil {
 		writeAuthzErr(w, err)
+		return
+	}
+	if err := restlab.ValidateOptionalJSONObject(r); err != nil {
+		gcperrors.InvalidArgument(w, "invalid JSON body")
 		return
 	}
 	name := serviceName(project, location, id)
@@ -536,10 +645,13 @@ func (s *Service) setIamPolicy(w http.ResponseWriter, r *http.Request, p authn.P
 		return
 	}
 	if err := s.Store.PutIAMPolicyJSON(name, *req.Policy); err != nil {
+		if restlab.WritePolicyWriteError(w, err) {
+			return
+		}
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, *req.Policy)
+	restlab.WriteStoredPolicy(w, s.Store, name)
 }
 
 func (s *Service) createJob(w http.ResponseWriter, r *http.Request, p authn.Principal) {
@@ -798,7 +910,7 @@ func toServiceJSON(svc store.RunService) map[string]any {
 	ready := map[string]any{
 		"type":    "Ready",
 		"state":   "CONDITION_SUCCEEDED",
-		"message": "lab service ready",
+		"message": "Service is ready",
 	}
 	out := map[string]any{
 		"name":                  svc.Name,
@@ -818,6 +930,23 @@ func toServiceJSON(svc store.RunService) map[string]any {
 	}
 	if svc.InvokerIamDisabled {
 		out["invokerIamDisabled"] = true
+	}
+	if tplMap, ok := tpl.(map[string]any); ok {
+		if md, ok := tplMap["metadata"].(map[string]any); ok {
+			if ann, ok := md["annotations"].(map[string]any); ok && len(ann) > 0 {
+				out["annotations"] = ann
+				if ingress, ok := ann["run.googleapis.com/ingress"].(string); ok {
+					switch strings.ToLower(strings.TrimSpace(ingress)) {
+					case "all":
+						out["ingress"] = "INGRESS_TRAFFIC_ALL"
+					case "internal":
+						out["ingress"] = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+					case "internal-and-cloud-load-balancing":
+						out["ingress"] = "INGRESS_TRAFFIC_INTERNAL_AND_LB"
+					}
+				}
+			}
+		}
 	}
 	return out
 }

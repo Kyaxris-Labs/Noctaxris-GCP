@@ -22,6 +22,7 @@ Client methods (emulator-shaped; identifier lookup still needs admin Bearer):
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken` |
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:sendOobCode` |
 | `POST` | `/identitytoolkit.googleapis.com/v1/accounts:resetPassword` |
+| `POST` | `/securetoken.googleapis.com/v1/token` (`grant_type=refresh_token`, `refresh_token=lab-refresh-<localId>`) |
 
 The tenant-scoped sign-up and sign-in-with-password paths above are public
 client routes (no Bearer required), like the global client methods.
@@ -49,7 +50,9 @@ Admin (Bearer required):
 | `GET` | `/identitytoolkit.googleapis.com/v2/projects/{project}/config` |
 | `PATCH` | `/identitytoolkit.googleapis.com/v2/projects/{project}/config` (`client.permissions.disabledUserSignup`) |
 
-Password reset: `sendOobCode` with `requestType=PASSWORD_RESET` returns a lab `oobCode` (no email send). `resetPassword` consumes the code and sets `newPassword`.
+Password reset: `sendOobCode` with `requestType=PASSWORD_RESET` returns a lab `oobCode` only when the request sets `returnOobLink: true` (no email send). `resetPassword` consumes the code and sets `newPassword`.
+
+Sign-up validates the email format and requires a password of at least 6 characters. `accounts:signUp`, `accounts:signInWithPassword`, and the refresh exchange return `lab-refresh-<localId>` as the refresh token; `POST /securetoken.googleapis.com/v1/token` exchanges it for a fresh id token and access token.
 
 `setCustomUserClaims` stores `customAttributes` / `claims` JSON on the user. Id tokens are HS256-signed with the process signing key (`alg: HS256`). Reserved claims (`user_id`, `sub`, `exp`, `iss`, `aud`, and related) are set by the mint path and cannot be overwritten by custom attributes. `verifyIdToken`, public lookup, and Bearer acceptance require a valid signature; unsigned tokens (`alg: none`) are rejected. Admin `createCustomToken` mints HS256 custom tokens; `:signInWithCustomToken` verifies that signature before minting an id token. Custom tokens are not accepted as control-plane Bearers. Every Toolkit localId (email-shaped or not) authenticates as principal `user:{uid}` so raw values cannot match `serviceAccount:` or `wif:` IAM bindings. Disabled users' id tokens fail Bearer acceptance and verify. Toolkit Bearers are not treated as `allUsers` / `allAuthenticatedUsers`.
 
@@ -85,7 +88,7 @@ Admin calls still need `Authorization: Bearer <token>`.
 - Client `accounts:update` / `accounts:delete` require lab `idToken` matching `localId` when provided; admin project CRUD remains Bearer-only
 - Id tokens and custom tokens use process HS256 keys (not Google public keys); custom-token exchange requires a verified custom token
 - Control-plane Bearers from Toolkit always use the `user:` principal namespace; disabled accounts reject id tokens
-- `sendOobCode` returns an `oobCode` only (no email delivery)
+- `sendOobCode` returns an `oobCode` only when `returnOobLink: true` (no email delivery); `securetoken` token exchange is lab-shaped around the process HS256 id token
 - No phone / OAuth / SAML / OIDC providers, MFA, or blocking functions
 
 ## Deferred depth

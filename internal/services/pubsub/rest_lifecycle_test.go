@@ -89,7 +89,7 @@ func TestPubSubRESTFullLifecycle(t *testing.T) {
 		t.Fatalf("patch sub: %d %s", rec.Code, rec.Body.String())
 	}
 
-	rec = do(http.MethodPost, topicPath+":publish", `{"messages":[{"data":"aGVsbG8=","attributes":{"k":"v"}},{"data":"plain-text","attributes":{"k":"other"}}]}`)
+	rec = do(http.MethodPost, topicPath+":publish", `{"messages":[{"data":"aGVsbG8=","attributes":{"k":"v"}},{"data":"cGxhaW4tdGV4dA==","attributes":{"k":"other"}}]}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("publish: %d %s", rec.Code, rec.Body.String())
 	}

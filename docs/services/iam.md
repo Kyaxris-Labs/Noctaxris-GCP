@@ -2,9 +2,10 @@
 
 Lab-complete IAM Admin REST for service accounts and user-managed keys, plus
 Workload Identity Federation pool/provider CRUD, STS token exchange (theatre by
-default; optional OIDC JWKS verify), and service account `generateAccessToken`
-impersonation theatre. Project IAM policies live on Cloud Resource Manager;
-per-service-account IAM policies are stored on the SA resource name.
+default; optional OIDC JWKS verify), service account `generateAccessToken`
+impersonation theatre, and `generateIdToken` OIDC ID tokens. Project IAM policies
+live on Cloud Resource Manager; per-service-account IAM policies are stored on
+the SA resource name.
 
 ## Lab actions
 
@@ -21,6 +22,7 @@ per-service-account IAM policies are stored on the SA resource name.
 | Sign blob (lab) | `POST` | `/v1/projects/{project}/serviceAccounts/{email}:signBlob` |
 | Sign JWT (lab) | `POST` | `/v1/projects/{project}/serviceAccounts/{email}:signJwt` |
 | Generate access token (lab) | `POST` | `/v1/projects/{project\|-}/serviceAccounts/{email}:generateAccessToken` |
+| Generate OIDC ID token | `POST` | `/v1/projects/{project\|-}/serviceAccounts/{email}:generateIdToken` |
 | Get SA IAM policy | `POST` | `/v1/projects/{project}/serviceAccounts/{email}:getIamPolicy` |
 | Set SA IAM policy | `POST` | `/v1/projects/{project}/serviceAccounts/{email}:setIamPolicy` |
 | Test SA IAM permissions | `POST` | `/v1/projects/{project}/serviceAccounts/{email}:testIamPermissions` |
@@ -49,8 +51,11 @@ per-service-account IAM policies are stored on the SA resource name.
 Permissions: `iam.serviceAccounts.*`, `iam.serviceAccountKeys.*`,
 `iam.roles.*`, `iam.workloadIdentityPools.*`, `iam.workloadIdentityPoolProviders.*` on
 `projects/{project}` (custom methods use the same project resource for authz).
-REST service-account `:setIamPolicy` requires a top-level `policy` object; a
+List service accounts accepts `pageSize` / `pageToken` and returns
+`nextPageToken`. REST `:setIamPolicy` requires a top-level `policy` object; a
 body without `policy` returns HTTP 400 and leaves the stored policy unchanged.
+IAM read methods validate optional JSON bodies and policy writes enforce etag
+concurrency (see [security-defaults.md](../security-defaults.md)).
 SA IAM policy documents are keyed by
 `projects/{project}/serviceAccounts/{email}`. Nested SA resources also inherit
 project-level bindings in the lab evaluator. When CRM ancestry is wired
@@ -63,7 +68,8 @@ documents.
 
 | Role | Grants | Does not grant |
 |------|--------|----------------|
-| `roles/iam.serviceAccountTokenCreator` | `getAccessToken`, `actAs`, `signBlob`, `signJwt`, related mint methods | SA/key CRUD admin |
+| `roles/iam.serviceAccountTokenCreator` | `getAccessToken`, `getOpenIdToken`, `actAs`, `signBlob`, `signJwt`, related mint methods | SA/key CRUD admin |
+| `roles/iam.serviceAccountOpenIdTokenCreator` | `getOpenIdToken` | access token, sign, actAs, SA/key CRUD |
 | `roles/iam.serviceAccountAdmin` | SA create/update/delete/enable/disable/undelete, get/setIamPolicy, key CRUD | TokenCreator / actAs / mint / sign |
 | `roles/iam.securityAdmin` | Custom roles CRUD, SA get/list and get/setIamPolicy, key get/list, WIF pool/provider CRUD, Resource Manager get/setIamPolicy, plus any `*.getIamPolicy` / `*.setIamPolicy` | TokenCreator / actAs / mint / sign |
 
@@ -101,11 +107,17 @@ Creating a key seals Google-shaped credentials JSON at rest and returns
 `privateKeyData` (base64) once. The credentials JSON `private_key` field is an
 RSA PKCS#8 PEM (`BEGIN PRIVATE KEY`), not an access token. Clients mint a
 Bearer with a JWT bearer grant (`grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`)
-at `POST /token` or `POST /oauth2/token` (also via host aliases
+at `POST /token` and `POST /oauth2/token` (also via host aliases
 `oauth2.googleapis.com` and `accounts.google.com/o/oauth2/token` on the shared
-listener). Success registers a hashed access token for
-`Authorization: Bearer <token>` as that service account. PEM alone does not
-authenticate.
+listener) accept `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` with
+an RS256 service-account assertion. Responses use RFC 6749 OAuth token-endpoint
+errors (`400 {"error":"invalid_grant","error_description":"..."}` or
+`"unsupported_grant_type"` / `"invalid_request"`) with `Cache-Control: no-store`.
+The assertion must carry an `iat` claim (and `exp` within the 12-hour lifetime
+limit); an optional `scope` must contain only Google OAuth scope strings
+(`openid`, `email`, `profile`, or `https://www.googleapis.com/auth/...`).
+On success a hashed access token is registered for `Authorization: Bearer
+<token>` as that service account. PEM alone does not authenticate.
 
 When Organization Policy constraint `iam.disableServiceAccountKeyCreation` is
 enforced on the project (or an ancestor), create key returns
@@ -117,15 +129,17 @@ Patch accepts `displayName` via body `serviceAccount.displayName` (or top-level
 Delete is soft-delete (`deleted_at`); `:undelete` restores the account and its
 keys. List/get skip soft-deleted rows.
 
-`signBlob` accepts `bytesToSign` or `payload` (base64). The lab returns
-`keyId=lab-sha256` and `signature` / `signedBlob` as the base64 SHA-256 digest
-of the decoded bytes (not an RSA signature).
+`signBlob` accepts `bytesToSign` or `payload` (base64). It signs the bytes
+with the lab OIDC RSA key (PKCS#1 v1.5, SHA-256), returning
+`keyId` (the active lab OIDC key id), and `signedBlob` as base64. The signature
+is verifiable with the JWKS from `GET /_noctaxris-gcp/oidc-lab/.well-known/jwks.json`.
+Google's production key id and certificate chain are not modeled.
 
 `signJwt` accepts IAM Credentials-shaped body `{"payload":"<json claims>"}`.
-The lab returns `keyId=lab-none` and `signedJwt` as an unsigned JWT
-(`alg=none`, empty signature segment). This is not real asymmetric signing.
-If `exp` is present it must be an integer unix timestamp not in the past and
-within 12 hours (same bound as the official Credentials API).
+It signs the payload with the lab OIDC RSA key as an RS256 compact JWT and
+returns `keyId` plus `signedJwt`. If `exp` is present it must be an integer unix
+timestamp not in the past and within 12 hours (same bound as the official
+Credentials API).
 
 `generateAccessToken` matches IAM Credentials shape: required `scope[]`,
 optional `lifetime` (Duration ending in `s`, max 12h, default 1h), optional
@@ -133,9 +147,22 @@ optional `lifetime` (Duration ending in `s`, max 12h, default 1h), optional
 registers the token so Bearer auth becomes the target SA. Project may be `-`
 (Credentials-style) or a concrete project id.
 
+`generateIdToken` matches IAM Credentials shape: required `audience`; optional
+`includeEmail` (adds `email` and `email_verified`), optional
+`organizationNumberIncluded` (adds numeric `google.organization_number`, or
+`null` when the SA's project has no organization ancestor; emulator org slugs
+use a deterministic numeric value), and optional `delegates` (accepted, not
+enforced). It returns `{"token":"<RS256 JWT>"}` signed with the lab OIDC key:
+`iss=https://accounts.google.com`, `iat`/`exp` one hour apart, `aud` as
+requested, and `sub`/`azp` set to the service account unique ID. Verify it with
+`GET /_noctaxris-gcp/oidc-lab/.well-known/jwks.json`. Project may be `-`
+(Credentials-style) or a concrete project id for emulator compatibility.
+Requires `iam.serviceAccounts.getOpenIdToken` on the SA resource or parent
+project; disabled SAs return HTTP 400 `FAILED_PRECONDITION`.
+
 The same handler is also registered at
 `POST /iamcredentials.googleapis.com/v1/projects/{project}/serviceAccounts/{email}`
-(colon methods such as `:generateAccessToken`). Host
+(colon methods such as `:generateAccessToken` / `:generateIdToken`). Host
 `iamcredentials.googleapis.com` rewrites onto that path prefix on the shared
 listener.
 
@@ -143,12 +170,11 @@ Authz uses `EvaluateAny` for `iam.serviceAccounts.getAccessToken` on the SA
 resource **or** the parent project. Bind
 `roles/iam.serviceAccountTokenCreator` on the target SA (or grant
 `getAccessToken` via `roles/owner` / an explicit project binding). Basic
-`roles/viewer`, `roles/editor`, and `roles/iam.serviceAccountUser` (`iam.serviceAccounts.actAs`) do **not** grant token impersonation. `generateAccessToken` still requires `iam.serviceAccounts.getAccessToken`. Root
-still bypasses.
+`roles/viewer`, `roles/editor`, and `roles/iam.serviceAccountUser` (`iam.serviceAccounts.actAs`) do **not** grant token impersonation. `generateAccessToken` still requires `iam.serviceAccounts.getAccessToken`. `generateIdToken` uses `EvaluateAny` for `iam.serviceAccounts.getOpenIdToken` on the SA resource **or** the parent project; bind `roles/iam.serviceAccountTokenCreator`, `roles/iam.serviceAccountOpenIdTokenCreator`, or `roles/iam.workloadIdentityUser`. Root still bypasses.
 
-When `NOCTAXRIS_GCP_VPCSC_ENFORCE` is on, `generateAccessToken`, `signBlob`,
-and `signJwt` also check VPC Service Controls for
-`iamcredentials.googleapis.com` after TokenCreator allow and before minting.
+When `NOCTAXRIS_GCP_VPCSC_ENFORCE` is on, `generateAccessToken`,
+`generateIdToken`, `signBlob`, and `signJwt` also check VPC Service Controls for
+`iamcredentials.googleapis.com` after TokenCreator/OpenId token allow and before minting.
 Caller project is the SA email project, or the WIF pool project for
 `wif:{providerId}:{subject}`. A caller that cannot be placed sits outside the
 perimeter, not the target SA project. Same-project does not skip membership:
@@ -250,8 +276,9 @@ Create service account fails with `FAILED_PRECONDITION` when
 - Verify accepts RS256 only; `aud` must match the provider resource name (with or without `//iam.googleapis.com/` prefix) plus stored `oidc.allowedAudiences`.
 - `oidc-lab` is discovery/JWKS only (no mint); anyone who can reach the JWKS can sign lab JWTs when verify uses that issuer; external issuers still need egress + exact allowlist when not on loopback oidc-lab.
 - `generateAccessToken` mints a lab Bearer token for the target SA; scopes are recorded but not enforced against Google APIs.
-- `signBlob` is SHA-256 theatre, not PKCS#1 / RSA signing.
-- `signJwt` is unsigned lab JWT theatre (`alg=none`), not RSA/ES256.
+- `generateIdToken` signs with the lab OIDC RSA key (not Google's production certs); `delegates` are accepted but not enforced, and the organization number for slug-named lab orgs is deterministic rather than a real numeric org id.
+- `signBlob` and `signJwt` sign with the lab OIDC RSA key (PKCS#1 v1.5 / RS256), not Google's production signing keys or certificate chain.
+- Credentials-bearing calls accept `access_token` as a query parameter in addition to `Authorization: Bearer`, and the Bearer scheme is matched case-insensitively.
 - Soft-delete has no 30-day purge timer; rows remain until process data is wiped.
 - CreateKey emits real RSA PKCS#8 PEM in credentials JSON; access tokens come from the JWT bearer grant (or `generateAccessToken`), not from using the PEM as a Bearer.
 - Custom roles are project-scoped only (no organization custom roles CRUD).

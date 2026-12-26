@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/gcperrors"
+	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/kernel/restlab"
 	"github.com/Kyaxris-Labs/Noctaxris-GCP/internal/store"
 )
 
@@ -80,11 +81,21 @@ func (h *Handler) listRoles(w http.ResponseWriter, r *http.Request) {
 		gcperrors.WriteREST(w, http.StatusInternalServerError, gcperrors.StatusInternal, err.Error())
 		return
 	}
+	offset, limit, perr := restlab.ParsePageParams(r, 50, 1000)
+	if perr != nil {
+		gcperrors.InvalidArgument(w, perr.Error())
+		return
+	}
 	roles := make([]map[string]any, 0, len(list))
 	for _, role := range list {
 		roles = append(roles, roleJSON(role))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"roles": roles})
+	page, next := restlab.PageSlice(roles, offset, limit)
+	out := map[string]any{"roles": page}
+	if next != "" {
+		out["nextPageToken"] = next
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *Handler) getRole(w http.ResponseWriter, r *http.Request) {

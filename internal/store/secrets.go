@@ -36,6 +36,7 @@ type SecretVersion struct {
 	VersionID         string
 	PayloadCiphertext []byte
 	State             string
+	DestroyedAt       string
 	CreatedAt         string
 }
 
@@ -338,11 +339,11 @@ func (s *Store) GetSecretVersion(secretName, versionID string) (*SecretVersion, 
 	if versionID == "" || versionID == "latest" {
 		var v SecretVersion
 		err := s.db.QueryRow(
-			`SELECT name, secret_name, version_id, payload_ciphertext, state, created_at
+			`SELECT name, secret_name, version_id, payload_ciphertext, state, COALESCE(destroy_time, ''), created_at
 			 FROM secret_versions WHERE secret_name = ?
 			 ORDER BY CAST(version_id AS INTEGER) DESC LIMIT 1`,
 			secretName,
-		).Scan(&v.Name, &v.SecretName, &v.VersionID, &v.PayloadCiphertext, &v.State, &v.CreatedAt)
+		).Scan(&v.Name, &v.SecretName, &v.VersionID, &v.PayloadCiphertext, &v.State, &v.DestroyedAt, &v.CreatedAt)
 		if err == sql.ErrNoRows {
 			return nil, false, nil
 		}
@@ -353,10 +354,10 @@ func (s *Store) GetSecretVersion(secretName, versionID string) (*SecretVersion, 
 	}
 	var v SecretVersion
 	err := s.db.QueryRow(
-		`SELECT name, secret_name, version_id, payload_ciphertext, state, created_at
+		`SELECT name, secret_name, version_id, payload_ciphertext, state, COALESCE(destroy_time, ''), created_at
 		 FROM secret_versions WHERE secret_name = ? AND version_id = ?`,
 		secretName, versionID,
-	).Scan(&v.Name, &v.SecretName, &v.VersionID, &v.PayloadCiphertext, &v.State, &v.CreatedAt)
+	).Scan(&v.Name, &v.SecretName, &v.VersionID, &v.PayloadCiphertext, &v.State, &v.DestroyedAt, &v.CreatedAt)
 	if err == sql.ErrNoRows {
 		return nil, false, nil
 	}
@@ -409,10 +410,12 @@ func (s *Store) SetSecretVersionState(secretName, versionID, state string) (*Sec
 		return nil, fmt.Errorf("invalid state %q", state)
 	}
 	if state == SecretVersionDestroyed {
+		destroyedAt := time.Now().UTC().Format(time.RFC3339Nano)
 		_, err = s.db.Exec(
-			`UPDATE secret_versions SET state = ?, payload_ciphertext = X'' WHERE name = ?`,
-			state, v.Name,
+			`UPDATE secret_versions SET state = ?, payload_ciphertext = X'', destroy_time = ? WHERE name = ?`,
+			state, destroyedAt, v.Name,
 		)
+		v.DestroyedAt = destroyedAt
 	} else {
 		_, err = s.db.Exec(`UPDATE secret_versions SET state = ? WHERE name = ?`, state, v.Name)
 	}
@@ -434,13 +437,13 @@ func (s *Store) ListSecretVersions(secretName, stateFilter string) ([]SecretVers
 	var err error
 	if stateFilter == "" {
 		rows, err = s.db.Query(
-			`SELECT name, secret_name, version_id, payload_ciphertext, state, created_at
+			`SELECT name, secret_name, version_id, payload_ciphertext, state, COALESCE(destroy_time, ''), created_at
 			 FROM secret_versions WHERE secret_name = ? ORDER BY CAST(version_id AS INTEGER)`,
 			secretName,
 		)
 	} else {
 		rows, err = s.db.Query(
-			`SELECT name, secret_name, version_id, payload_ciphertext, state, created_at
+			`SELECT name, secret_name, version_id, payload_ciphertext, state, COALESCE(destroy_time, ''), created_at
 			 FROM secret_versions WHERE secret_name = ? AND state = ? ORDER BY CAST(version_id AS INTEGER)`,
 			secretName, stateFilter,
 		)
@@ -452,7 +455,7 @@ func (s *Store) ListSecretVersions(secretName, stateFilter string) ([]SecretVers
 	var out []SecretVersion
 	for rows.Next() {
 		var v SecretVersion
-		if err := rows.Scan(&v.Name, &v.SecretName, &v.VersionID, &v.PayloadCiphertext, &v.State, &v.CreatedAt); err != nil {
+		if err := rows.Scan(&v.Name, &v.SecretName, &v.VersionID, &v.PayloadCiphertext, &v.State, &v.DestroyedAt, &v.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
