@@ -302,6 +302,9 @@ func isAnonymousStorageRead(r *http.Request) bool {
 	if r.Header.Get("Authorization") != "" {
 		return false
 	}
+	if strings.TrimSpace(r.URL.Query().Get("access_token")) != "" {
+		return false
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}

@@ -95,7 +95,7 @@ func TestScopedStorageReadOnlyAllowsReadsDeniesWrites(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("query access_token read status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	rec = requestWithAuth(srv, http.MethodGet, "/storage/v1/b", "", "Bearer ro-token")
+	rec = requestWithAuth(srv, http.MethodGet, "/storage/v1/b?project="+cfg.ProjectID, "", "Bearer ro-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("list buckets status=%d body=%s", rec.Code, rec.Body.String())
 	}

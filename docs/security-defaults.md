@@ -29,6 +29,14 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   `CLOUDSDK_AUTH_ACCESS_TOKEN`, endpoint overrides, and `STORAGE_EMULATOR_HOST`
   on step containers are documented emulator compatibility shims, not GCP
   behavior.
+- Cloud Build step workspaces are materialized from `source.storageSource`
+  (emulator GCS archive, optional generation) or `source.inline` under the data
+  root with archive traversal, absolute/drive path, symlink, hardlink, entry
+  count, and size rejection. Unsupported offline source shapes fail closed
+  during execution. The workspace is copied into each nested step container at
+  `/workspace` over the Docker API (no shared host mounts) and synced back after
+  the step exits. `logsBucket` writes buffered logs to `log-<build-id>.txt`;
+  missing or unwritable buckets fail the build closed.
 - Never mount host `/var/run/docker.sock` on the API service. Runtime rejects
   `unix://`, `npipe://`, and any host string containing `docker.sock`.
 - Engine is digest-pinned `docker:29-dind` as restricted DinD (`privileged: false` +
@@ -75,6 +83,16 @@ Noctaxris-GCP fails closed. Defaults favor a loopback lab on a single laptop.
   `/identity` mint RS256 OIDC ID tokens signed with the lab OIDC key; they are
   not stored in `access_tokens`. CreateKey returns RSA PEM credentials and does
   not register the PEM as a Bearer.
+- Tokens minted with explicit OAuth scopes (`generateAccessToken`, OAuth JWT
+  bearer request `scope` or JWT `scope` claim, STS `scope`) persist their
+  normalized scope list in SQLite and are enforced centrally after bearer
+  verification on protected HTTP and mapped gRPC routes. Read-only scopes allow
+  GET/HEAD/OPTIONS and known read-only POST query actions, write-only scopes
+  deny reads, provider-specific scopes do not cross services, and unknown or
+  unmapped scopes fail closed. Insufficient scope returns HTTP 403
+  `PERMISSION_DENIED` with `Request had insufficient authentication scopes.`.
+  Unscoped legacy/lab tokens, root tokens, and tokens minted without explicit
+  scopes retain full access.
 - Verified Identity Toolkit id tokens (process HS256) are accepted as
   `Authorization: Bearer` when the string is not the root token and is not in
   `access_tokens`. Principal email is `user:{uid}` for every Toolkit localId

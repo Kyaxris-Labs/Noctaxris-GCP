@@ -33,6 +33,34 @@ build in that project. List accepts `pageSize` / `pageToken` and returns
 `creator_email` and a lab `seed_visible` flag (root create or tag
 `noctaxris-seed-history`) for operators; those fields do not filter API list/get.
 
+## Build source, workspace, and logs bucket
+
+`createBuild` and `retryBuild` validate `source` and `logsBucket` syntax.
+Execution materializes supported source into a per-build workspace under
+`$NOCTAXRIS_GCP_DATA_ROOT/cloudbuild/workspaces/<build-id>` before step 1:
+
+| Source shape | Behavior |
+|---|---|
+| `source.storageSource` | Reads `bucket`/`object` (optional `generation`; latest when omitted) from the emulator Cloud Storage store and extracts `.zip`, `.tar`, or `.tar.gz` into the workspace. Missing bucket/object/generation fails the build with `FAILED_PRECONDITION`. |
+| `source.inline` | Base64-decodes the request value; archives are extracted safely, non-archive bytes are written to `source.txt`. |
+| Other shapes | `repoSource`, `gitSource`, `storageSourceManifest`, `connectedRepository`, and `developerConnectConfig` are preserved in build metadata and fail closed during execution with `FAILED_PRECONDITION` instead of being silently ignored. |
+
+Archive extraction rejects absolute paths, `..` traversal, drive/colon paths,
+NUL bytes, symlinks, hardlinks, unsupported entry types, oversized archives,
+and excessive entry counts. Steps share the workspace: before each nested step
+starts, the emulator-side workspace is copied into the step container at
+`/workspace` through the Docker API (no shared host mount), and after the step
+exits the container's `/workspace` is validated and synced back so later steps
+see created, modified, and deleted files. Workspace tar validation rejects
+traversal and never extracts through a symlink parent.
+
+When `logsBucket` is set (plain bucket name or `gs://bucket`, optional trailing
+slash), each terminal build writes its buffered log to `log-<build-id>.txt` in
+that bucket. A missing or unwritable bucket fails the build closed (`FAILURE`
+with a `logsBucket` detail); buffered logs remain available through the usual
+`/v1/.../builds/{id}/logs` endpoint. Retries use a new build id and therefore a
+new log object without overwriting the original.
+
 ## Buffered logs
 
 Each build stores a default `logUrl` pointing at the emulator buffered logs
@@ -200,11 +228,14 @@ and denies the open internet unless
 - `:run` does not check out SCM; it creates a WORKING build and runs the same step path
 - Logs URL points at buffered `GET .../builds/{id}/logs` using the request Host instead of a Cloud Console URL; there is no live stream
 - Regional create shares the path with Eventarc (body-shape dispatch); list merges both inventories when authorized
+- `logsBucket` accepts bucket names and `gs://bucket`; buffered logs are written to `log-<build-id>.txt`, and a missing or unwritable bucket fails the build closed
+- `source.storageSource` and `source.inline` are supported offline; `repoSource`, `gitSource`, `storageSourceManifest`, `connectedRepository`, and `developerConnectConfig` fail closed during execution
+- Nested steps receive `/workspace` through Docker API copy and sync rather than a shared host mount; abandoned workspaces stay under the data root
 - `availableSecrets.inline` decrypts KMS-wrapped values through the stored symmetric key; missing `projectNumber` in build JSON falls back to the lab project number; steps run with working directory `/workspace`
 
 ## Deferred depth
 
-- SCM webhooks, GitHub/GitLab triggers, and source fetch
+- SCM webhooks and GitHub/GitLab triggers
 - Build attestations and SLSA/provenance
 - Build approvals
 - Live log streaming beyond the buffered stdout text

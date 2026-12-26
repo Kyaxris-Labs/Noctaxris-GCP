@@ -30,9 +30,9 @@ type BuildStep struct {
 	Env        []string
 	Script     string
 	SecretEnv  []string
-	// WorkspaceDir is the emulator-side directory where build source was
-	// materialized. ExecuteStep hooks can inspect it directly; nested engine
-	// containers still run with their own /workspace working directory.
+	// WorkspaceDir is the emulator-side directory shared by build steps. It is
+	// materialized with build source before step 1, copied into each nested
+	// engine step container's /workspace, and synced back after the step exits.
 	WorkspaceDir string
 }
 
@@ -184,15 +184,15 @@ func (r *EngineRunner) materializeBuildWorkspace(b store.CbBuild) (string, error
 	if err != nil {
 		return "", fmt.Errorf("INVALID_ARGUMENT: %w", err)
 	}
-	if spec.kind == buildSourceNone {
-		return "", nil
-	}
-	if spec.kind != buildSourceStorage && spec.kind != buildSourceInline {
+	if spec.kind != buildSourceNone && spec.kind != buildSourceStorage && spec.kind != buildSourceInline {
 		return "", fmt.Errorf("FAILED_PRECONDITION: source.%s is not supported offline", spec.kind)
 	}
 	dir, err := r.Store.ResetCbWorkspace(b.BuildID)
 	if err != nil {
 		return "", fmt.Errorf("FAILED_PRECONDITION: prepare build workspace: %w", err)
+	}
+	if spec.kind == buildSourceNone {
+		return dir, nil
 	}
 	if err := materializeBuildSource(r.Store, spec, dir); err != nil {
 		return "", err
@@ -214,13 +214,14 @@ func (r *EngineRunner) runOneStep(ctx context.Context, step BuildStep, extraHost
 		return "", fmt.Errorf("nested engine not configured")
 	}
 	res, err := cli.RunBuildStep(ctx, compute.BuildStepRun{
-		Image:       step.Image,
-		Entrypoint:  step.Entrypoint,
-		Cmd:         step.Args,
-		Env:         step.Env,
-		Script:      step.Script,
-		ExtraHosts:  extraHosts,
-		NetworkName: networkName,
+		Image:        step.Image,
+		Entrypoint:   step.Entrypoint,
+		Cmd:          step.Args,
+		Env:          step.Env,
+		Script:       step.Script,
+		ExtraHosts:   extraHosts,
+		NetworkName:  networkName,
+		WorkspaceDir: step.WorkspaceDir,
 	})
 	if err != nil {
 		return res.Stdout, err

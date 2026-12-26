@@ -2,6 +2,7 @@
 package compute
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -159,13 +160,14 @@ func (c *Client) RunLabOneShot(ctx context.Context, imageRef string) (OneShotRes
 
 // BuildStepRun is one Cloud Build step for nested engine execution.
 type BuildStepRun struct {
-	Image       string
-	Entrypoint  string
-	Cmd         []string
-	Env         []string
-	Script      string
-	ExtraHosts  []string
-	NetworkName string
+	Image        string
+	Entrypoint   string
+	Cmd          []string
+	Env          []string
+	Script       string
+	ExtraHosts   []string
+	NetworkName  string
+	WorkspaceDir string
 }
 
 // RunBuildStep pulls (if needed) and runs one allowlisted build step.
@@ -203,6 +205,18 @@ func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotRe
 		entrypoint = []string{ep}
 	}
 
+	// Materialize the emulator-side workspace into a tar that is copied into
+	// the step container's /workspace before the step starts. After the step
+	// exits the container workspace is synced back so later steps see changes.
+	var workspaceTar []byte
+	if strings.TrimSpace(step.WorkspaceDir) != "" {
+		archived, wsErr := archiveWorkspaceDir(step.WorkspaceDir)
+		if wsErr != nil {
+			return OneShotResult{}, fmt.Errorf("compute: build step workspace: %w", wsErr)
+		}
+		workspaceTar = archived
+	}
+
 	name := "noctaxris-gcp-cb-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	hostCfg := &container.HostConfig{
 		AutoRemove: false,
@@ -233,6 +247,14 @@ func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotRe
 	defer func() {
 		_, _ = c.cli.ContainerRemove(context.Background(), id, client.ContainerRemoveOptions{Force: true})
 	}()
+	if len(workspaceTar) > 0 {
+		if _, err := c.cli.CopyToContainer(ctx, id, client.CopyToContainerOptions{
+			DestinationPath: "/",
+			Content:         bytes.NewReader(workspaceTar),
+		}); err != nil {
+			return OneShotResult{}, fmt.Errorf("compute: build step workspace copy: %w", err)
+		}
+	}
 
 	if _, err := c.cli.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
 		return OneShotResult{}, fmt.Errorf("compute: build step start: %w", err)
@@ -258,13 +280,25 @@ func (c *Client) RunBuildStep(ctx context.Context, step BuildStepRun) (OneShotRe
 	if err != nil {
 		return OneShotResult{}, fmt.Errorf("compute: build step logs: %w", err)
 	}
-	defer logs.Close()
 	raw, _ := io.ReadAll(io.LimitReader(logs, 1<<20))
-	return OneShotResult{
+	_ = logs.Close()
+	result := OneShotResult{
 		Image:    ref,
 		ExitCode: exitCode,
 		Stdout:   strings.TrimSpace(stripDockerLogHeader(raw)),
-	}, nil
+	}
+	if strings.TrimSpace(step.WorkspaceDir) != "" {
+		from, err := c.cli.CopyFromContainer(ctx, id, client.CopyFromContainerOptions{SourcePath: "/workspace"})
+		if err != nil {
+			return result, fmt.Errorf("compute: build step workspace read: %w", err)
+		}
+		syncErr := replaceWorkspaceFromTar(step.WorkspaceDir, from.Content)
+		_ = from.Content.Close()
+		if syncErr != nil {
+			return result, fmt.Errorf("compute: build step workspace sync: %w", syncErr)
+		}
+	}
+	return result, nil
 }
 
 // LabDaemonResult is a long-lived nested container started for lab databases/brokers.

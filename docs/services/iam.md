@@ -124,8 +124,11 @@ errors (`400 {"error":"invalid_grant","error_description":"..."}` or
 The assertion must carry an `iat` claim (and `exp` within the 12-hour lifetime
 limit); an optional `scope` must contain only Google OAuth scope strings
 (`openid`, `email`, `profile`, or `https://www.googleapis.com/auth/...`).
-On success a hashed access token is registered for `Authorization: Bearer
-<token>` as that service account. PEM alone does not authenticate.
+Request form/JSON `scope` takes precedence over a JWT `scope` claim; explicit
+scopes are persisted and enforced on API calls, while an unscoped token retains
+full lab access. On success a hashed access token is registered for
+`Authorization: Bearer <token>` as that service account. PEM alone does not
+authenticate.
 
 When Organization Policy constraint `iam.disableServiceAccountKeyCreation` is
 enforced on the project (or an ancestor), create key returns
@@ -149,10 +152,13 @@ returns `keyId` plus `signedJwt`. If `exp` is present it must be an integer unix
 timestamp not in the past and within 12 hours (same bound as the official
 Credentials API).
 
-`generateAccessToken` matches IAM Credentials shape: required `scope[]`,
-optional `lifetime` (Duration ending in `s`, max 12h, default 1h), optional
-`delegates` (accepted, not enforced). Returns `accessToken` + `expireTime` and
-registers the token so Bearer auth becomes the target SA. Project may be `-`
+`generateAccessToken` matches IAM Credentials shape: required `scope[]` (a
+JSON array or single string), optional `lifetime` (Duration ending in `s`,
+max 12h, default 1h), optional `delegates` (accepted, not enforced). Invalid
+scope syntax returns HTTP 400. Returns `accessToken` + `expireTime` and
+registers the token so Bearer auth becomes the target SA, with explicit scopes
+persisted and enforced on API calls (see
+[security-defaults.md](../security-defaults.md)). Project may be `-`
 (Credentials-style) or a concrete project id.
 
 `generateIdToken` matches IAM Credentials shape: required `audience`; optional
@@ -218,8 +224,10 @@ stored extras when the mask includes `oidc.allowedAudiences`). Soft-delete sets
 | `audience` | WIF provider resource name; optional `//iam.googleapis.com/` prefix |
 | `subject_token` | Default theatre: any non-empty string. With verify on: compact RS256 JWT |
 
-Optional: `subject_token_type` (accepted, not validated). JSON camelCase and
-form `snake_case` field names are both accepted.
+Optional: `subject_token_type` (accepted, not validated) and `scope` (string
+or array of valid Google OAuth scopes; when supplied, persisted and enforced on
+issued tokens; omitted keeps full lab access). JSON camelCase and form
+`snake_case` field names are both accepted.
 
 **Theatre (default):** When `NOCTAXRIS_GCP_STS_VERIFY` is unset/off, or the
 provider `issuerUri` is empty, the lab accepts any non-empty `subject_token`
@@ -283,7 +291,7 @@ Create service account fails with `FAILED_PRECONDITION` when
 - Verify fetches JWKS/discovery only via `httpegress` (lab-local `:4588` or egress + exact allowlist); no arbitrary issuer SSRF. Discovery `jwks_uri` is honored only at `{issuerUri}/.well-known/jwks.json`.
 - Verify accepts RS256 only; `aud` must match the provider resource name (with or without `//iam.googleapis.com/` prefix) plus stored `oidc.allowedAudiences`.
 - `oidc-lab` is discovery/JWKS only (no mint); anyone who can reach the JWKS can sign lab JWTs when verify uses that issuer; external issuers still need egress + exact allowlist when not on loopback oidc-lab.
-- `generateAccessToken` mints a lab Bearer token for the target SA; scopes are recorded but not enforced against Google APIs.
+- `generateAccessToken` mints a lab Bearer token for the target SA; explicit scopes are persisted and enforced on HTTP and mapped gRPC APIs. Unscoped legacy tokens remain full-access.
 - `generateIdToken` signs with the lab OIDC RSA key (not Google's production certs); `delegates` are accepted but not enforced, and the organization number for slug-named lab orgs is deterministic rather than a real numeric org id.
 - `signBlob` and `signJwt` sign with the lab OIDC RSA key (PKCS#1 v1.5 / RS256), not Google's production signing keys or certificate chain.
 - Credentials-bearing calls accept `access_token` as a query parameter in addition to `Authorization: Bearer`, and the Bearer scheme is matched case-insensitively.
