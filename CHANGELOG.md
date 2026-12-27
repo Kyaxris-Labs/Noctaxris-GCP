@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.10.1
+
+Patch after 1.10.0: IAM policy etags use padded URL-safe base64 so `gcloud` `set-iam-policy` does not hit spurious `409 ABORTED` conflicts. Docker Hub: `kyaxris/noctaxris-gcp` (`1.10.1`, `1.10`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).
+
 - IAM policy `etag` values use padded URL-safe base64 so `gcloud ... set-iam-policy` preserves the etag byte-for-byte across reads and writes instead of re-encoding it into a URL-safe string that causes spurious `409 ABORTED` conflicts.
 
 ## 1.10.0
