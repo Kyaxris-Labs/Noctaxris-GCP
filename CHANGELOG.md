@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- IAM policy `etag` values use padded URL-safe base64 so `gcloud ... set-iam-policy` preserves the etag byte-for-byte across reads and writes instead of re-encoding it into a URL-safe string that causes spurious `409 ABORTED` conflicts.
+
 ## 1.10.0
 
 Minor after 1.9.2: per-instance OIDC and IAM Credentials signing keys, OAuth access-token scope enforcement, Firestore named databases, Cloud Build source workspaces and nested metadata, GCS ACL subresources, public `/deliveries` catcher alias, and related API fidelity. Docker Hub: `kyaxris/noctaxris-gcp` (`1.10.0`, `1.10`, `1`, `latest`). Cut steps: [docs/release.md](docs/release.md).

@@ -291,7 +291,7 @@ func newIAMPolicyEtag() string {
 	if _, err := rand.Read(b[:]); err != nil {
 		return fmt.Sprintf("ACAB%d", time.Now().UnixNano())
 	}
-	return base64.StdEncoding.EncodeToString(b[:])
+	return base64.URLEncoding.EncodeToString(b[:])
 }
 
 // CreateServiceAccount inserts a service account.

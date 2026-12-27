@@ -71,8 +71,8 @@ func TestIdentityProjectAndPolicy(t *testing.T) {
 	if rotated.Etag == "" || rotated.Etag == "ACAB" {
 		t.Fatalf("policy etag did not rotate: %q", rotated.Etag)
 	}
-	if decoded, err := base64.StdEncoding.DecodeString(rotated.Etag); err != nil || len(decoded) == 0 {
-		t.Fatalf("policy etag is not standard padded base64: %q err=%v", rotated.Etag, err)
+	if decoded, err := base64.URLEncoding.DecodeString(rotated.Etag); err != nil || len(decoded) == 0 {
+		t.Fatalf("policy etag is not standard padded URL-safe base64: %q err=%v", rotated.Etag, err)
 	}
 }
 
